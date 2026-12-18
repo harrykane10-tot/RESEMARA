@@ -182,6 +182,14 @@ class App:
         self.speed_label.pack(side="left", **pad)
         core.load_tuning()                      # 저장된 속도를 창에 바로 보여 주려고
         ttk.Button(u, text="속도 초기화", command=self.reset_speed).grid(row=0, column=2, **pad)
+        st = ttk.Frame(u)
+        st.grid(row=3, column=0, columnspan=3, sticky="w")
+        ttk.Label(st, text="속도 직접 정하기  x").pack(side="left", padx=(6, 0), pady=3)
+        self.start_speed = tk.StringVar(value=f"{1 / core.SPEED:.1f}")
+        ttk.Spinbox(st, from_=0.7, to=2.0, increment=0.1, width=5, format="%.1f",
+                    textvariable=self.start_speed).pack(side="left", pady=3)
+        ttk.Button(st, text="이 속도로 맞추기", command=self.set_speed).pack(side="left", **pad)
+        ttk.Label(st, text="(그다음은 자동 조절이 알아서)", foreground="#666").pack(side="left")
         self.verbose = tk.BooleanVar(value=bool(cfg.get("verbose", False)))
         ttk.Checkbutton(u, text="자세한 로그 (단계마다 표시, 문제 생겼을 때만 켜기)",
                         variable=self.verbose).grid(row=2, column=0, columnspan=3, sticky="w", **pad)
@@ -250,6 +258,19 @@ class App:
             pass
         core.SPEED, core.CAMERA_WAIT, core._clean_streak = 1.0, 1.3, 0
         print("속도를 처음 값으로 되돌렸어요:", core.tuning_text())
+
+    def set_speed(self):
+        try:
+            x = float(self.start_speed.get())
+        except ValueError:
+            print("속도는 1.3 처럼 숫자로 적어 주세요.")
+            return
+        x = min(2.0, max(0.7, x))
+        core.SPEED = min(core.SPEED_MAX, max(core.SPEED_MIN, 1 / x))
+        core._clean_streak = 0
+        core.save_tuning()
+        self.start_speed.set(f"{x:.1f}")
+        print(f"속도를 x{x:.1f}로 맞췄어요. 여기서부터 자동 조절이 알아서 올리고 내려요.")
 
     # ---------- 업데이트 ----------
     def check_update_quiet(self):
