@@ -28,6 +28,7 @@ DEFAULTS = {
     "hotkey_mods": [],
     "update_repo": "harrykane10-tot/RESEMARA",
     "auto_tune": True,
+    "verbose": False,
 }
 
 
@@ -177,6 +178,9 @@ class App:
         ttk.Checkbutton(u, text="자동 속도 조절 (깔끔하면 빠르게, 문제 생기면 느리게)",
                         variable=self.auto_tune).grid(row=0, column=0, columnspan=2, sticky="w", **pad)
         ttk.Button(u, text="속도 초기화", command=self.reset_speed).grid(row=0, column=2, **pad)
+        self.verbose = tk.BooleanVar(value=bool(cfg.get("verbose", False)))
+        ttk.Checkbutton(u, text="자세한 로그 (단계마다 표시, 문제 생겼을 때만 켜기)",
+                        variable=self.verbose).grid(row=2, column=0, columnspan=3, sticky="w", **pad)
         ttk.Label(u, text="GitHub 저장소").grid(row=1, column=0, sticky="w", **pad)
         self.repo = tk.StringVar(value=cfg.get("update_repo") or DEFAULTS["update_repo"])
         ttk.Entry(u, textvariable=self.repo).grid(row=1, column=1, sticky="ew", **pad)
@@ -218,6 +222,7 @@ class App:
         core.PACKAGE = self.package.get().strip()
         core.TARGETS = targets
         core.AUTO_TUNE = bool(self.auto_tune.get())
+        core.VERBOSE = bool(self.verbose.get())
 
         with open(CONFIG, "w", encoding="utf-8") as fp:
             json.dump({
@@ -227,6 +232,7 @@ class App:
                 "hotkey_mods": [m for m in ("Ctrl", "Alt", "Shift") if self.hk_mods[m].get()],
                 "update_repo": self.repo.get().strip(),
                 "auto_tune": core.AUTO_TUNE,
+                "verbose": core.VERBOSE,
             }, fp, ensure_ascii=False, indent=2)
 
     # ---------- 속도 ----------

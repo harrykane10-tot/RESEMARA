@@ -61,7 +61,7 @@ THRESHOLDS = {"impact_995": 0.97, "pref_on": 0.95, "pref_off": 0.95, "overlay_na
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -76,6 +76,20 @@ CAMERA_MIN, CAMERA_MAX = 0.6, 2.5
 CLEAN_TO_SPEEDUP = 3     # 이만큼 연속으로 깔끔하면 한 단계 빠르게
 _clean_streak = 0
 _stats = {"retaps": 0, "wrong_pick": 0}
+
+
+VERBOSE = False          # True면 단계마다 자세한 로그, False면 회차/선수/시간만
+_last_card = ""          # 이번 판 결과 카드에서 읽은 이름 (로그용)
+
+
+def dbg(*a, **k):
+    if VERBOSE:
+        print(*a, **k)
+
+
+def fmt_time(sec):
+    m, s_ = divmod(int(sec), 60)
+    return f"{m}분 {s_:02d}초" if m else f"{s_}초"
 
 
 def nap(sec, floor=0.0):
@@ -121,12 +135,12 @@ def tune_after_round():
             SPEED = max(SPEED_MIN, SPEED * 0.9)
             CAMERA_WAIT = max(CAMERA_MIN, CAMERA_WAIT - 0.1)
             if tuning_text() != old:
-                print(f"  ⚡ {CLEAN_TO_SPEEDUP}판 연속 깔끔해서 더 빠르게: {tuning_text()}")
+                dbg(f"  ⚡ {CLEAN_TO_SPEEDUP}판 연속 깔끔해서 더 빠르게: {tuning_text()}")
     else:
         _clean_streak = 0
         if r >= 2:
             SPEED = min(SPEED_MAX, SPEED * 1.15)
-            print(f"  🐢 다시 누른 단계가 {r}번 있어서 조금 느리게: {tuning_text()}")
+            dbg(f"  🐢 다시 누른 단계가 {r}번 있어서 조금 느리게: {tuning_text()}")
     save_tuning()
 
 
@@ -137,7 +151,7 @@ def tune_on_trouble(reason):
         return
     _clean_streak = 0
     SPEED = min(SPEED_MAX, SPEED * 1.25)
-    print(f"  🐢 {reason} → 느리게: {tuning_text()}")
+    dbg(f"  🐢 {reason} → 느리게: {tuning_text()}")
     save_tuning()
 RUN_DIR = "results"        # 리세를 시작할 때마다 results/날짜_시간 폴더로 바뀜 (예전 사진 안 덮어씀)
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -181,7 +195,7 @@ def screencap():
         data = adb("exec-out", "screencap", "-p", binary=True)
         return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     except Exception as e:
-        print("캡처 실패:", e)
+        dbg("캡처 실패:", e)
         return None
 
 
@@ -350,7 +364,7 @@ def step(label, target, expect=None, src=None, gone=None, timeout=30, every=3.5,
       gone   : 이 화면이 사라져야 완료로 침
       once   : 딱 한 번만 누르고 기다리기 (두 번 누르면 큰일 나는 버튼용)
     """
-    print(f"  ▶ {label}")
+    dbg(f"  ▶ {label}")
     end = time.time() + timeout
     last = 0.0
     taps = 0
@@ -388,7 +402,7 @@ def step(label, target, expect=None, src=None, gone=None, timeout=30, every=3.5,
 
 
 def wait_for(label, names, timeout=30):
-    print(f"  … {label}")
+    dbg(f"  … {label}")
     end = time.time() + timeout
     while time.time() < end:
         img = capture()
@@ -409,7 +423,7 @@ def _reader():
     global _ocr
     if _ocr is None:
         import easyocr
-        print("OCR 모델 불러오는 중...")
+        dbg("OCR 모델 불러오는 중...")
         _ocr = easyocr.Reader(["ko", "en"], gpu=False)
     return _ocr
 
@@ -485,7 +499,9 @@ def judge(img):
     name_lines = ocr_lines(img, NAME_BOX, scale=3) + ocr_lines(img, NAME_BOX, scale=3, white_text=True)
     if not any(l.strip() for l in name_lines):
         name_lines = ocr_lines(img, RESULT_CARD)
-    print("  결과 카드 이름:", " | ".join(name_lines) or "(못 읽음)")
+    dbg("  결과 카드 이름:", " | ".join(name_lines) or "(못 읽음)")
+    global _last_card
+    _last_card = next((l.strip() for l in name_lines if l.strip()), "")
     targets = [t for t in map(parse_target, TARGETS) if t]
     named = [(c, n, line) for (c, n), line in zip(targets, [l for l in TARGETS if parse_target(l)])
              if any(name_match(l, n) for l in name_lines)]
@@ -495,12 +511,12 @@ def judge(img):
     class_lines = []
     if any(c for c, _, _ in named):
         class_lines = ocr_lines(img, CLASS_BOX, scale=4) + ocr_lines(img, CLASS_BOX, scale=4, white_text=True)
-        print("  클래스 글자:", " | ".join(class_lines) or "(못 읽음)")
+        dbg("  클래스 글자:", " | ".join(class_lines) or "(못 읽음)")
     hits = []
     for cls, name, line in named:
         if cls:
             sc = class_score(class_lines, cls)
-            print(f"  {name}: 클래스 '{cls}' 유사도 {sc:.2f}")
+            dbg(f"  {name}: 클래스 '{cls}' 유사도 {sc:.2f}")
             if sc < CLASS_SIM:
                 continue
         hits.append(line)
@@ -513,7 +529,7 @@ def _bump_camera():
     if AUTO_TUNE:
         _clean_streak = 0
         CAMERA_WAIT = min(CAMERA_MAX, CAMERA_WAIT + 0.3)
-        print(f"  🐢 카메라 대기를 늘릴게요: {tuning_text()}")
+        dbg(f"  🐢 카메라 대기를 늘릴게요: {tuning_text()}")
         save_tuning()
 
 
@@ -526,18 +542,18 @@ def pick_player(label, pick_screen, label_tpl, fallback, info_tpl):
             nap(0.6)
             if find(capture(), info_tpl):
                 return
-            print(f"  다른 선수 정보가 떠 있어요. 뒤로 가서 {label}을(를) 고를게요.")
+            dbg(f"  다른 선수 정보가 떠 있어요. 뒤로 가서 {label}을(를) 고를게요.")
             step("뒤로가기", (278, 1497), pick_screen, src="player_info", timeout=20)
         time.sleep(CAMERA_WAIT)             # 카메라가 움직이는 동안 누르면 엉뚱한 선수가 눌림 (자동 조절됨)
         img = capture()
         pos = find(img, label_tpl)
-        print(f"  ▶ {label} 누르기 {'(이름표 찾음)' if pos else '(기본 위치)'}")
+        dbg(f"  ▶ {label} 누르기 {'(이름표 찾음)' if pos else '(기본 위치)'}")
         tap(*(pos or fallback))
         wait_for(f"{label} 선수 정보", "player_info", timeout=15)
         nap(0.6)
         if find(capture(), info_tpl):
             return
-        print(f"  다른 선수가 눌렸어요. 뒤로 가서 {label}을(를) 다시 고를게요.")
+        dbg(f"  다른 선수가 눌렸어요. 뒤로 가서 {label}을(를) 다시 고를게요.")
         _bump_camera()
         step("뒤로가기", (278, 1497), pick_screen, src="player_info")
     raise StepError(f"{label}을(를) 4번 시도했는데 못 골랐어요.")
@@ -559,7 +575,7 @@ def one_round(rnd):
         if find(capture(), "confirm_nail"):
             break
         # 전상현 같은 다른 투수가 들어감 → 취소하고 투수 고르는 화면으로 돌아가기
-        print("  감독 시작 창의 주력 투수가 네일이 아니에요. 취소하고 다시 고를게요.")
+        dbg("  감독 시작 창의 주력 투수가 네일이 아니에요. 취소하고 다시 고를게요.")
         step("취소", (300, 1150), None, src="team_confirm", gone="team_confirm", once=True, timeout=15)
         nap(1.5)
         img = capture()
@@ -609,7 +625,7 @@ def one_round(rnd):
             if (d.max(axis=2) > 60).sum() > 40:      # 숫자 한 글자만 바뀌어도 잡히게 (바뀐 점 개수로 판단)
                 break
     _timing["스카우트"] = time.time() - t0
-    print(f"  스카우트 {pulls}번 완료")
+    dbg(f"  스카우트 {pulls}번 완료")
     step("스카우트 결과 확인", (643, 1485), "gen_scout", src="scout_result")
     step("홈으로", (450, 1563), "home", src="gen_scout")
 
@@ -698,7 +714,7 @@ def recover_after_crash():
     if _combined:
         raise StepError("조합까지 끝난 뒤에 게임이 꺼졌어요. 결과 카드가 보관함에 있을 수 있으니 직접 확인해 주세요 (초기화 안 했어요).")
     for attempt in range(3):
-        print(f"  게임이 꺼졌어요. 다시 켤게요 ({attempt + 1}번째)")
+        dbg(f"  게임이 꺼졌어요. 다시 켤게요 ({attempt + 1}번째)")
         try:
             launch_game()
             for _ in range(60):                 # 바탕화면이 사라질 때까지 (최대 30초)
@@ -715,7 +731,7 @@ def recover_after_crash():
                 img = capture()
             if not find(img, "club"):
                 step("구단 관리", (810, 1555), "club", src="home")
-            print("  진행 중이던 판은 버리고 초기화할게요.")
+            dbg("  진행 중이던 판은 버리고 초기화할게요.")
             reset_account()
             return
         except GameCrashed:
@@ -736,19 +752,21 @@ def run():
     global RUN_DIR
     RUN_DIR = os.path.join("results", datetime.datetime.now().strftime("%Y%m%d_%H%M%S"))
     os.makedirs(RUN_DIR, exist_ok=True)
-    print("결과 사진 폴더:", RUN_DIR)
+    dbg("결과 사진 폴더:", RUN_DIR)
     load_tuning()
-    print(f"버전 {VERSION} / 자동 속도 조절 {'켜짐' if AUTO_TUNE else '꺼짐'} ({tuning_text()})")
-    print("노리는 선수:", ", ".join(TARGETS))
-    print("※ 팀 선택(TEAM SELECT) 화면에서 시작해요. 다른 화면이면 그 화면이 될 때까지 기다려요.")
+    dbg(f"버전 {VERSION} / 자동 속도 조절 {'켜짐' if AUTO_TUNE else '꺼짐'} ({tuning_text()})")
+    dbg("노리는 선수:", ", ".join(TARGETS))
+    dbg("※ 팀 선택(TEAM SELECT) 화면에서 시작해요. 다른 화면이면 그 화면이 될 때까지 기다려요.")
     STOP.clear()
+    print(f"리세 시작 (v{VERSION}) / 노리는 카드: {', '.join(TARGETS)}")
     rnd = 0
     start = time.time()
     try:
         while MAX_ROUNDS == 0 or rnd < MAX_ROUNDS:
             rnd += 1
-            print(f"\n[{datetime.datetime.now():%H:%M:%S}] ===== {rnd}회차 =====")
-            global _combined
+            dbg(f"\n[{datetime.datetime.now():%H:%M:%S}] ===== {rnd}회차 =====")
+            global _combined, _last_card
+            _last_card = ""
             _combined = False
             _timing.clear()
             _stats.update(retaps=0, wrong_pick=0)
@@ -760,17 +778,19 @@ def run():
                 global _clean_streak
                 _clean_streak = 0
                 recover_after_crash()
-                print(f"  {rnd}회차는 게임이 꺼져서 다시 시작해요")
+                print(f"[{datetime.datetime.now():%H:%M}] {rnd}회차 | 게임 튕김 → 다시 시작 | {fmt_time(time.time() - round_start)}")
                 continue
             took = time.time() - round_start
             slow = sorted(_timing.items(), key=lambda kv: -kv[1])[:3]
-            print(f"  이번 판 {took:.0f}초 / 오래 걸린 단계: " + ", ".join(f"{k} {v:.1f}초" for k, v in slow))
+            dbg(f"  오래 걸린 단계: " + ", ".join(f"{k} {v:.1f}초" for k, v in slow))
+            mark = "★ " if ok else ""
+            print(f"[{datetime.datetime.now():%H:%M}] {mark}{rnd}회차 | {_last_card or '(이름 못 읽음)'} | {fmt_time(took)}")
             if ok:
                 alert()
-                print(f"\n{rnd}회차 만에 성공했어요! 걸린 시간 {int((time.time() - start) // 60)}분")
+                print(f"\n성공! 노리던 카드가 나왔어요. 총 {rnd}회차, {fmt_time(time.time() - start)}")
                 print("※ 계정 연동(구글/하이브)을 꼭 해 두세요. 게스트 상태로 두면 날아갈 수 있어요.")
                 return
-            print(f"  {rnd}회차 실패, 초기화 완료")
+            dbg(f"  {rnd}회차 실패, 초기화 완료")
             tune_after_round()
     except StepError as e:
         tune_on_trouble("단계가 막혀서 멈췄어요")
