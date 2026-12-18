@@ -18,7 +18,7 @@ import shutil
 import urllib.request
 import zipfile
 
-KEEP_FILES = {"config.json", "tuning.json"}
+KEEP_FILES = {"config.json", "tuning.json", "progress.json"}
 KEEP_DIRS = {"results", "shots", "backup", "dist", "build", "__pycache__"}
 UA = {"User-Agent": "compya-reroll-updater"}
 

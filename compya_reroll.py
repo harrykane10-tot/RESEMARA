@@ -61,7 +61,7 @@ THRESHOLDS = {"impact_995": 0.97, "pref_on": 0.95, "pref_off": 0.95, "overlay_na
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "1.2.2"
+VERSION = "1.3.0"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -591,14 +591,82 @@ def pick_player(label, pick_screen, label_tpl, fallback, info_tpl):
 
 
 # ---------- 한 판 ----------
-def one_round(rnd):
-    # 1. 팀 선택 (초기화된 새 계정에서만 시작)
-    wait_for("팀 선택 화면 기다리기", "team_select", timeout=240)
-    step("KIA 고르기", (410, 1193), "kia_name", src="team_select")
-    step("팀 선택", (619, 1400), "batter_pick", src="kia_name")
-    pick_player("나성범", "batter_pick", "nsb_label", (145, 900), "nsb_info")
-    # 한 번만 누르고, 나성범 정보가 사라지면 다음으로 (투수 화면이든 전상현 정보든 pick_player가 처리)
-    step("나성범 선택", (490, 1497), None, src="player_info", gone="nsb_info", once=True, timeout=25)
+# ---------- 진행 기록 (중지했다가 다시 시작하면 이어서 하기) ----------
+PROGRESS_FILE = "progress.json"
+PHASES = ["team", "tutorial", "tickets", "scout", "lineup", "combine", "judged"]
+TEAM_SCREENS = ["team_select", "kia_name", "batter_pick", "pitcher_pick", "player_info", "team_confirm"]
+RESET_SCREENS = ["settings", "reset_btn", "reset_c1", "reset_c2", "reset_key", "reset_done"]
+_final_img = None
+
+
+def load_progress():
+    try:
+        with open(PROGRESS_FILE, encoding="utf-8") as fp:
+            return json.load(fp)
+    except Exception:
+        return {}
+
+
+def save_progress(rnd, done):
+    try:
+        with open(PROGRESS_FILE, "w", encoding="utf-8") as fp:
+            json.dump({"round": rnd, "done": done}, fp)
+    except Exception:
+        pass
+
+
+def wait_any(names, timeout):
+    """names 중 하나가 보이면 그 화면, 시간 안에 안 보이면 None (멈추지 않음)"""
+    end = time.time() + timeout
+    while time.time() < end:
+        img = capture()
+        if handle_interrupts(img):
+            continue
+        if on(img, names):
+            return img
+        nap(0.2)
+    return None
+
+
+def go_home():
+    """어느 메뉴에 있든 홈 화면으로 (아래 가운데 '뒤로가기'/'홈' 자리를 눌러서)"""
+    for _ in range(8):
+        img = settle()
+        if find(img, "home"):
+            return img
+        if find(img, "reward_popup"):
+            tap(450, 1003)              # 아이템 획득 창 → 확인
+        elif find(img, "scout_result"):
+            tap(643, 1485)              # 스카우트 결과 → 확인
+        elif find(img, "protect_popup"):
+            tap(778, 360)               # 보호 아이템 창 X
+        elif find(img, "settings") or find(img, "reset_btn"):
+            tap(796, 172)               # 게임 설정 창 X
+        else:
+            tap(450, 1555)              # 뒤로가기 / 홈 탭 / 선수 교체 X
+        nap(1.2)
+    raise StepError("홈 화면으로 못 돌아갔어요.")
+
+
+# ---------- 단계들 ----------
+def phase_team(rnd):
+    img = wait_for("팀 선택 화면 기다리기", TEAM_SCREENS, timeout=240)
+    if find(img, "team_confirm") and not find(img, "confirm_nail"):
+        step("취소", (300, 1150), None, src="team_confirm", gone="team_confirm", once=True, timeout=15)
+        nap(1.5)
+        img = capture()
+    if find(img, "team_confirm"):
+        step("감독 시작 확인", (599, 1150), "tut_skip", src="team_confirm", timeout=90)
+        return
+    pitcher_side = find(img, "pitcher_pick") or (find(img, "player_info") and not find(img, "nsb_info")
+                                                 and not find(img, "team_select"))
+    if not pitcher_side:
+        if find(img, "team_select") or find(img, "kia_name"):
+            step("KIA 고르기", (410, 1193), "kia_name", src="team_select")
+            step("팀 선택", (619, 1400), "batter_pick", src="kia_name")
+        pick_player("나성범", "batter_pick", "nsb_label", (145, 900), "nsb_info")
+        # 한 번만 누르고, 나성범 정보가 사라지면 다음으로 (투수 화면이든 전상현 정보든 pick_player가 처리)
+        step("나성범 선택", (490, 1497), None, src="player_info", gone="nsb_info", once=True, timeout=25)
     for attempt in range(3):
         pick_player("네일", "pitcher_pick", "nail_label", (130, 900), "nail_info")
         step("네일 선택", (619, 1497), "team_confirm", src="player_info", once=True, timeout=25)
@@ -616,26 +684,39 @@ def one_round(rnd):
         raise StepError("네일을 3번 시도했는데 못 골랐어요.")
     step("감독 시작 확인", (599, 1150), "tut_skip", src="team_confirm", timeout=90)
 
-    # 2. 튜토리얼 스킵
-    step("튜토리얼 스킵", "tut_skip", "skip_confirm", src="tut_skip")
-    step("스킵 확인", (594, 1005), "home", src="skip_confirm", gone="skip_confirm", timeout=40)
 
-    # 3. 도감 업적으로 티켓 받기
+def phase_tutorial(rnd):
+    img = wait_for("튜토리얼", ["tut_skip", "skip_confirm", "home"], timeout=60)
+    if find(img, "tut_skip"):
+        step("튜토리얼 스킵", "tut_skip", "skip_confirm", src="tut_skip")
+    if not find(capture(), "home") or find(capture(), "skip_confirm"):
+        step("스킵 확인", (594, 1005), "home", src="skip_confirm", gone="skip_confirm", timeout=40)
+
+
+def phase_tickets(rnd):
+    go_home()
     step("구단 관리", (810, 1555), "club", src="home")
     step("도감 들어가기", (450, 535), "dex", src="club")
     step("도감 나오기", (450, 1563), "club", src="dex", gone="dex")
     step("홈으로", (450, 1550), "home", src="club", gone="club")
     step("도전 과제", (843, 330), "challenge_daily", src="home", every=6)
-    step("업적 탭", (337, 202), "ach_claim", src="challenge_daily", timeout=20)
-    step("업적 받기", "ach_claim", "reward_popup", src="ach_claim")
-    step("보상 확인", (450, 1003), None, src="reward_popup", gone="reward_popup")
-    step("홈으로", (450, 1563), "home", every=4)
+    tap(337, 202)                                   # 업적 탭
+    if wait_any(["ach_claim"], 8) is None:
+        dbg("  받을 업적이 없어요 (이미 받은 듯). 다음으로 넘어갈게요.")
+    else:
+        step("업적 받기", "ach_claim", "reward_popup", src="ach_claim")
+        step("보상 확인", (450, 1003), None, src="reward_popup", gone="reward_popup")
+    go_home()
 
-    # 4. 일반 스카우트 (티켓 다 쓰기)
+
+def phase_scout(rnd):
+    go_home()
     step("스카우트", (230, 1285), ["scout_pickup", "gen_scout"], src="home")
     img = step("일반 스카우트 탭", (750, 200), "gen_scout", src="scout_pickup")
     if not find(img, "gen_buy_ticket"):
-        raise StepError("일반 스카우트 티켓이 없어요.")
+        dbg("  일반 스카우트 티켓이 없어요 (이미 쓴 듯). 다음으로 넘어갈게요.")
+        go_home()
+        return
     step("1회 구매하기", (206, 745), "scout_result", src="gen_scout", gone="gen_scout")
     pulls = 1
     t0 = time.time()
@@ -658,75 +739,156 @@ def one_round(rnd):
     _timing["스카우트"] = time.time() - t0
     dbg(f"  스카우트 {pulls}번 완료")
     step("스카우트 결과 확인", (643, 1485), "gen_scout", src="scout_result")
-    step("홈으로", (450, 1563), "home", src="gen_scout")
+    go_home()
 
-    # 5. 라인업에서 나성범 빼기
-    step("라인업", (268, 1550), "lineup_batter", src="home")
+
+def phase_lineup(rnd):
+    go_home()
+    img = step("라인업", (268, 1550), "lineup_batter", src="home")
+    img = settle()
+    if not find(img, "nsb_lineup"):
+        dbg("  라인업 RF에 나성범이 없어요 (이미 뺀 듯). 다음으로 넘어갈게요.")
+        go_home()
+        return
     step("나성범 카드(RF)", (690, 425), "lineup_panel", src="lineup_batter")
     step("교체 버튼", (778, 1445), "swap_screen", src="lineup_panel")
     step("보관 선수와 교체", [(88, 990), (450, 1448)], "lineup_batter",
          src="swap_screen", gone="swap_screen")
+    go_home()
 
-    # 6. 조합
-    step("구단 관리", (810, 1555), "club", src="lineup_batter")
-    img = step("조합", (740, 1250), "combine_screen", src="club", gone="club")
-    img = settle()
-    if find(img, "pref_on"):
-        img = step("선호 구단 제외 끄기", (248, 934), "pref_off", src="pref_on")
-    nap(0.6)
-    settle()
-    tap(92, 1095)
-    nap(0.5)
-    tap(271, 1095)
-    nap(0.5)
+
+def phase_combine(rnd):
+    global _combined, _final_img
     img = capture()
-    pos = find(img, "nasungbum")
-    if not pos:
-        save(img, RUN_DIR, f"stuck_{rnd:04d}.png")
-        raise StepError("조합 목록에서 나성범 카드를 못 찾았어요.")
-    tap(*pos)
-    nap(1.0)
-    step("보호 아이템", (735, 737), "protect_popup", src="combine_screen")
-    step("임팩트 보호권", [(450, 540), (450, 1215)], "impact_995",
-         src="protect_popup", gone="protect_popup")
-    step("조합하기", (667, 1490), "reveal_touch", src="impact_995", timeout=40)
-    step("화면 터치", (450, 800), "pick_card", src="reveal_touch")
-    step("카드 고르기", (450, 745), "pick_confirm", src="pick_card")
-    global _combined
+    if not on(img, ["reveal_touch", "pick_card", "pick_confirm", "final_ok"]):
+        go_home()
+        step("구단 관리", (810, 1555), "club", src="home")
+        step("조합", (740, 1250), "combine_screen", src="club", gone="club")
+        img = settle()
+        if find(img, "pref_on"):
+            img = step("선호 구단 제외 끄기", (248, 934), "pref_off", src="pref_on")
+        nap(0.6)
+        settle()
+        tap(92, 1095)
+        nap(0.5)
+        tap(271, 1095)
+        nap(0.5)
+        img = capture()
+        pos = find(img, "nasungbum")
+        if not pos:
+            save(img, RUN_DIR, f"stuck_{rnd:04d}.png")
+            raise StepError("조합 목록에서 나성범 카드를 못 찾았어요.")
+        tap(*pos)
+        nap(1.0)
+        step("보호 아이템", (735, 737), "protect_popup", src="combine_screen")
+        step("임팩트 보호권", [(450, 540), (450, 1215)], "impact_995",
+             src="protect_popup", gone="protect_popup")
+        step("조합하기", (667, 1490), "reveal_touch", src="impact_995", timeout=40)
+        img = capture()
     _combined = True
-    img = step("선택하기", "pick_confirm", "final_ok", src="pick_confirm", timeout=30)
+    if find(img, "reveal_touch"):
+        step("화면 터치", (450, 800), "pick_card", src="reveal_touch")
+        img = capture()
+    if find(img, "pick_card"):
+        step("카드 고르기", (450, 745), "pick_confirm", src="pick_card")
+        img = capture()
+    if find(img, "pick_confirm"):
+        step("선택하기", "pick_confirm", "final_ok", src="pick_confirm", timeout=30)
+    wait_for("조합 결과", "final_ok", timeout=30)
     time.sleep(1.5)             # 카드 공개 연출이 끝나야 이름을 제대로 읽음 (속도 조절 안 함)
-    img = capture()
+    _final_img = capture()
 
-    # 7. 판정
+
+def phase_judged(rnd):
+    img = _final_img if _final_img is not None else capture()
+    if not find(img, "final_ok"):
+        raise StepError("조합 결과 화면이 아니라서 판정을 못 했어요. 보관함에서 결과 카드를 직접 확인해 주세요 (초기화 안 했어요).")
     hits = judge(img)
     if hits:
+        save_progress(rnd, "success")
         print(f"*** 성공! {hits} → {save(img, RUN_DIR, f'SUCCESS_{rnd:04d}.png')}")
         return True
     save(img, RUN_DIR, f"fail_{rnd:04d}.png")
+    return False
 
-    # 8. 초기화
-    step("결과 확인", (553, 1497), "combine_screen", src="final_ok")
-    step("구단 관리로", (450, 1563), "club", src="combine_screen", gone="combine_screen")
+
+def phase_reset(rnd):
+    img = settle()
+    if not on(img, RESET_SCREENS + ["club"]):
+        if find(img, "final_ok"):
+            step("결과 확인", (553, 1497), "combine_screen", src="final_ok")
+        go_home()
+        step("구단 관리", (810, 1555), "club", src="home")
     reset_account()
+
+
+PHASE_FUNCS = {"team": phase_team, "tutorial": phase_tutorial, "tickets": phase_tickets,
+               "scout": phase_scout, "lineup": phase_lineup, "combine": phase_combine,
+               "judged": phase_judged}
+
+
+def one_round(rnd, start=0):
+    """start 번째 단계부터 진행. 성공이면 True."""
+    for name in PHASES[start:]:
+        r = PHASE_FUNCS[name](rnd)
+        if name == "judged" and r:
+            return True
+        save_progress(rnd, name)
+    phase_reset(rnd)
+    save_progress(rnd + 1, "")
     return False
 
 
 def reset_account():
-    """구단 관리 화면에서 게임 초기화까지"""
-    step("게임 설정", (775, 1400), "settings", src="club")
-    step("계정 탭", (760, 255), "reset_btn", src="settings")
-    step("게임 초기화", (327, 1178), "reset_c1", src="reset_btn")
-    step("초기화 확인 1", (599, 1047), "reset_c2", src="reset_c1")
-    step("초기화 확인 2", (599, 1047), "reset_key", src="reset_c2")
-    tap(450, 757)
-    time.sleep(1.2)
-    type_text(RESET_KEY)
-    time.sleep(1.0)
-    tap(795, 1535)              # 키보드 입력창의 확인
-    time.sleep(1.0)
-    step("초기화 실행", (599, 1047), "reset_done", every=4)
+    """게임 설정 → 계정 → 게임 초기화. 중간 단계 화면에서 불려도 거기서부터 이어서."""
+    img = settle()
+    stage = 0
+    for i, name in enumerate(["club", "settings", "reset_btn", "reset_c1", "reset_c2", "reset_key", "reset_done"]):
+        if find(img, name):
+            stage = i
+    if stage <= 0:
+        step("게임 설정", (775, 1400), "settings", src="club")
+    if stage <= 1:
+        step("계정 탭", (760, 255), "reset_btn", src="settings")
+    if stage <= 2:
+        step("게임 초기화", (327, 1178), "reset_c1", src="reset_btn")
+    if stage <= 3:
+        step("초기화 확인 1", (599, 1047), "reset_c2", src="reset_c1")
+    if stage <= 4:
+        step("초기화 확인 2", (599, 1047), "reset_key", src="reset_c2")
+    if stage <= 5:
+        tap(450, 757)
+        time.sleep(1.2)
+        type_text(RESET_KEY)
+        time.sleep(1.0)
+        tap(795, 1535)              # 키보드 입력창의 확인
+        time.sleep(1.0)
+        step("초기화 실행", (599, 1047), "reset_done", every=4)
     step("초기화 완료 확인", (450, 1003), None, src="reset_done", gone="reset_done")
+
+
+def resume_point():
+    """지금 화면 + 진행 기록을 보고 몇 번째 단계부터 할지 정하기. (단계 번호, 회차)"""
+    prog = load_progress()
+    rnd = int(prog.get("round") or 1)
+    done = prog.get("done", "")
+    img = settle()
+    if done == "success" and not find(img, "team_select"):
+        raise StepError("지난번에 노리던 카드가 나온 계정이라 건드리지 않았어요. "
+                        "새로 돌리려면 게임에서 직접 초기화해서 팀 선택 화면을 띄운 뒤 시작해 주세요.")
+    if on(img, TEAM_SCREENS):
+        return 0, (rnd + 1 if done == "success" else rnd)
+    if find(img, "final_ok"):
+        return PHASES.index("combine"), rnd                      # 결과 화면 → 판정부터
+    if on(img, ["reveal_touch", "pick_card", "pick_confirm"]):
+        return PHASES.index("combine"), rnd                      # 조합 끝부분 이어서
+    if on(img, RESET_SCREENS):
+        return len(PHASES), rnd                                  # 초기화 이어서
+    if on(img, ["tut_skip", "skip_confirm"]):
+        return PHASES.index("tutorial"), rnd
+    if done in PHASES:
+        return PHASES.index(done) + 1, rnd
+    raise StepError("어느 단계였는지 기록이 없어서 멈췄어요. 팀 선택 화면이나 홈 화면에서 다시 시작해 주세요.")
 
 
 def launch_game():
@@ -740,8 +902,8 @@ def launch_game():
     tap(*pos)
 
 
-def recover_after_crash():
-    """게임이 튕겼을 때: 다시 켜고, 새 판을 시작할 수 있는 상태로 만들기"""
+def relaunch_game():
+    """게임이 튕겼을 때 다시 켜고 로딩이 끝날 때까지 기다리기"""
     if _combined:
         raise StepError("조합까지 끝난 뒤에 게임이 꺼졌어요. 결과 카드가 보관함에 있을 수 있으니 직접 확인해 주세요 (초기화 안 했어요).")
     for attempt in range(3):
@@ -750,20 +912,9 @@ def recover_after_crash():
             launch_game()
             for _ in range(60):                 # 바탕화면이 사라질 때까지 (최대 30초)
                 nap(0.5)
-                img = capture()
-                if not find(img, "launcher"):
+                if not find(capture(), "launcher"):
                     break
-            img = wait_for("게임 로딩", ["team_select", "home", "tut_skip", "club"], timeout=240)
-            if find(img, "team_select"):
-                return                          # 아직 팀 선택 전 → 그냥 새 판
-            if find(img, "tut_skip"):
-                step("튜토리얼 스킵", "tut_skip", "skip_confirm", src="tut_skip")
-                step("스킵 확인", (594, 1005), "home", src="skip_confirm", gone="skip_confirm", timeout=40)
-                img = capture()
-            if not find(img, "club"):
-                step("구단 관리", (810, 1555), "club", src="home")
-            dbg("  진행 중이던 판은 버리고 초기화할게요.")
-            reset_account()
+            wait_for("게임 로딩", TEAM_SCREENS + ["home", "tut_skip", "club"], timeout=240)
             return
         except GameCrashed:
             continue
@@ -771,6 +922,7 @@ def recover_after_crash():
 
 
 def run():
+    STOP.clear()                # 전에 '중지'를 눌렀던 표시 지우기 (캡처보다 먼저)
     n = load_templates()
     if n < 30:
         sys.exit(f"{TEMPLATE_DIR} 폴더의 화면 템플릿이 부족해요 ({n}개). 압축을 통째로 푼 폴더에서 실행해 주세요.")
@@ -780,55 +932,77 @@ def run():
     if (img.shape[1], img.shape[0]) != SCREEN:
         sys.exit(f"LD플레이어 해상도가 {img.shape[1]}x{img.shape[0]} 이에요. 900x1600 세로로 맞춰 주세요.")
 
-    global RUN_DIR
+    global RUN_DIR, _combined, _last_card, _final_img, _clean_streak
     RUN_DIR = os.path.join("results", datetime.datetime.now().strftime("%Y%m%d_%H%M%S"))
     os.makedirs(RUN_DIR, exist_ok=True)
     dbg("결과 사진 폴더:", RUN_DIR)
     load_tuning()
     dbg(f"버전 {VERSION} / 자동 속도 조절 {'켜짐' if AUTO_TUNE else '꺼짐'} ({tuning_text()})")
-    dbg("노리는 선수:", ", ".join(TARGETS))
-    dbg("※ 팀 선택(TEAM SELECT) 화면에서 시작해요. 다른 화면이면 그 화면이 될 때까지 기다려요.")
     STOP.clear()
     print(f"리세 시작 (v{VERSION}) / 노리는 카드: {', '.join(TARGETS)}")
-    rnd = 0
     start = time.time()
+    done_rounds = 0
+    resume = True
+    rnd = 0
     try:
-        while MAX_ROUNDS == 0 or rnd < MAX_ROUNDS:
-            rnd += 1
-            dbg(f"\n[{datetime.datetime.now():%H:%M:%S}] ===== {rnd}회차 =====")
-            global _combined, _last_card
-            _last_card = ""
-            _combined = False
-            _timing.clear()
-            _stats.update(retaps=0, wrong_pick=0)
+        while MAX_ROUNDS == 0 or done_rounds < MAX_ROUNDS:
             round_start = time.time()
             try:
-                ok = one_round(rnd)
+                if resume:
+                    try:
+                        first, rnd = resume_point()
+                    except GameCrashed:
+                        relaunch_game()
+                        continue
+                    if first > 0:
+                        where = PHASE_NAMES_KO.get(PHASES[first] if first < len(PHASES) else "reset", "")
+                        print(f"[{datetime.datetime.now():%H:%M}] {rnd}회차 이어서 시작 ({where}부터)")
+                    resume = False
+                else:
+                    first = 0
+                dbg(f"\n[{datetime.datetime.now():%H:%M:%S}] ===== {rnd}회차 =====")
+                _last_card = ""
+                _combined = False            # 조합 화면(카드 공개 이후)에 들어가면 phase_combine 이 True 로
+                _final_img = None
+                _timing.clear()
+                _stats.update(retaps=0, wrong_pick=0)
+                if first >= len(PHASES):
+                    phase_reset(rnd)
+                    save_progress(rnd + 1, "")
+                    ok = False
+                else:
+                    ok = one_round(rnd, first)
             except GameCrashed:
                 # LD플레이어가 튕기는 건 속도 탓이 아니라서 느리게 하지는 않고, 연속 기록만 끊음
-                global _clean_streak
                 _clean_streak = 0
-                recover_after_crash()
-                print(f"[{datetime.datetime.now():%H:%M}] {rnd}회차 | 게임 튕김 → 다시 시작 | {fmt_time(time.time() - round_start)}")
+                relaunch_game()
+                print(f"[{datetime.datetime.now():%H:%M}] {rnd}회차 | 게임 튕김 → 이어서 진행 | {fmt_time(time.time() - round_start)}")
+                resume = True
                 continue
             took = time.time() - round_start
+            done_rounds += 1
             slow = sorted(_timing.items(), key=lambda kv: -kv[1])[:3]
             dbg(f"  오래 걸린 단계: " + ", ".join(f"{k} {v:.1f}초" for k, v in slow))
             mark = "★ " if ok else ""
-            print(f"[{datetime.datetime.now():%H:%M}] {mark}{rnd}회차 | {_last_card or '(이름 못 읽음)'} | {fmt_time(took)}")
+            print(f"[{datetime.datetime.now():%H:%M}] {mark}{rnd}회차 | {_last_card or '-'} | {fmt_time(took)}")
             if ok:
                 alert()
-                print(f"\n성공! 노리던 카드가 나왔어요. 총 {rnd}회차, {fmt_time(time.time() - start)}")
+                print(f"\n성공! 노리던 카드가 나왔어요. {rnd}회차, 이번 실행 {fmt_time(time.time() - start)}")
                 print("※ 계정 연동(구글/하이브)을 꼭 해 두세요. 게스트 상태로 두면 날아갈 수 있어요.")
                 return
             dbg(f"  {rnd}회차 실패, 초기화 완료")
             tune_after_round()
+            rnd += 1
     except StepError as e:
         tune_on_trouble("단계가 막혀서 멈췄어요")
         alert()
         print(f"\n멈췄어요: {e}\n그때 화면은 {RUN_DIR} 폴더에 저장했어요.")
     except KeyboardInterrupt:
-        print("\n중지했어요.")
+        print("\n중지했어요. 다시 '리세 시작'을 누르면 멈춘 단계부터 이어서 해요.")
+
+
+PHASE_NAMES_KO = {"team": "팀 선택", "tutorial": "튜토리얼", "tickets": "티켓 받기", "scout": "스카우트",
+                  "lineup": "라인업", "combine": "조합", "judged": "판정", "reset": "초기화"}
 
 
 # ---------- 보조 기능 ----------
