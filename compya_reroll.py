@@ -33,6 +33,10 @@ import subprocess
 import sys
 import threading
 import time
+import warnings
+
+# OCR(파이토치)이 띄우는 경고 문구들은 매크로와 상관없어서 숨김
+warnings.filterwarnings("ignore")
 
 import cv2
 import numpy as np
@@ -61,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "pref_on": 0.95, "pref_off": 0.95, "overlay_na
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -424,7 +428,7 @@ def _reader():
     if _ocr is None:
         import easyocr
         dbg("OCR 모델 불러오는 중...")
-        _ocr = easyocr.Reader(["ko", "en"], gpu=False)
+        _ocr = easyocr.Reader(["ko", "en"], gpu=False, verbose=False)
     return _ocr
 
 
