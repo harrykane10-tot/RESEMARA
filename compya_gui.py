@@ -26,7 +26,7 @@ DEFAULTS = {
     "targets": "\n".join(core.TARGETS),
     "hotkey": "F8",
     "hotkey_mods": [],
-    "update_repo": "",
+    "update_repo": "harrykane10-tot/RESEMARA",
     "auto_tune": True,
 }
 
@@ -178,7 +178,7 @@ class App:
                         variable=self.auto_tune).grid(row=0, column=0, columnspan=2, sticky="w", **pad)
         ttk.Button(u, text="속도 초기화", command=self.reset_speed).grid(row=0, column=2, **pad)
         ttk.Label(u, text="GitHub 저장소").grid(row=1, column=0, sticky="w", **pad)
-        self.repo = tk.StringVar(value=cfg.get("update_repo", ""))
+        self.repo = tk.StringVar(value=cfg.get("update_repo") or DEFAULTS["update_repo"])
         ttk.Entry(u, textvariable=self.repo).grid(row=1, column=1, sticky="ew", **pad)
         ttk.Button(u, text="업데이트", command=self.update_clicked).grid(row=1, column=2, **pad)
 
