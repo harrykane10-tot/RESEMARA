@@ -65,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "pref_on": 0.95, "pref_off": 0.95, "overlay_na
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "1.4.1"
+VERSION = "1.4.3"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -568,25 +568,50 @@ def _bump_camera():
         save_tuning()
 
 
+def wait_label_stable(tpl):
+    """3D 화면에서 선수 이름표가 더 이상 안 움직이면(카메라가 멈추면) 그 위치를 돌려줌.
+    고정으로 기다리던 것보다 빠름. 최소 CAMERA_WAIT*0.3초, 최대 CAMERA_WAIT초."""
+    t0 = time.time()
+    min_wait, max_wait = CAMERA_WAIT * 0.3, CAMERA_WAIT
+    prev, still = None, 0
+    while time.time() - t0 < max_wait:
+        pos = find(capture(), tpl)
+        if pos and prev and abs(pos[0] - prev[0]) <= 3 and abs(pos[1] - prev[1]) <= 3:
+            still += 1
+            if still >= 2 and time.time() - t0 >= min_wait:
+                return pos
+        else:
+            still = 0
+        prev = pos
+        time.sleep(0.05)
+    return find(capture(), tpl)
+
+
+def wait_info_name(info_tpl, timeout=1.5):
+    """선수 정보 화면에 원하는 이름이 뜨면 바로 True"""
+    end = time.time() + timeout
+    while time.time() < end:
+        if find(capture(), info_tpl):
+            return True
+        time.sleep(0.05)
+    return False
+
+
 def pick_player(label, pick_screen, label_tpl, fallback, info_tpl):
     """주력 선수 고르기. 다른 선수가 눌리면 뒤로 가서 다시 고른다."""
     for attempt in range(4):
         img = wait_for(f"{label} 고르는 화면", [pick_screen, "player_info"])
         if not find(img, pick_screen):
             # 앞 단계 '선택'이 넘어오면서 다른 선수(전상현)가 이미 눌려 있는 경우
-            nap(0.6)
-            if find(capture(), info_tpl):
+            if wait_info_name(info_tpl, 0.8):
                 return
             dbg(f"  다른 선수 정보가 떠 있어요. 뒤로 가서 {label}을(를) 고를게요.")
             step("뒤로가기", (278, 1497), pick_screen, src="player_info", timeout=20)
-        time.sleep(CAMERA_WAIT)             # 카메라가 움직이는 동안 누르면 엉뚱한 선수가 눌림 (자동 조절됨)
-        img = capture()
-        pos = find(img, label_tpl)
+        pos = wait_label_stable(label_tpl)  # 카메라가 움직이는 동안 누르면 엉뚱한 선수가 눌림
         dbg(f"  ▶ {label} 누르기 {'(이름표 찾음)' if pos else '(기본 위치)'}")
         tap(*(pos or fallback))
         wait_for(f"{label} 선수 정보", "player_info", timeout=15)
-        nap(0.6)
-        if find(capture(), info_tpl):
+        if wait_info_name(info_tpl):
             return
         dbg(f"  다른 선수가 눌렸어요. 뒤로 가서 {label}을(를) 다시 고를게요.")
         _bump_camera()
@@ -660,7 +685,7 @@ def phase_team(rnd):
         nap(1.5)
         img = capture()
     if find(img, "team_confirm"):
-        step("감독 시작 확인", (599, 1150), "tut_skip", src="team_confirm", timeout=90)
+        step("감독 시작 확인", (599, 1150), "tut_skip", src="team_confirm", timeout=90, every=1.5)
         return
     pitcher_side = find(img, "pitcher_pick") or (find(img, "player_info") and not find(img, "nsb_info")
                                                  and not find(img, "team_select"))
@@ -686,15 +711,16 @@ def phase_team(rnd):
             step("뒤로가기", (278, 1497), "pitcher_pick", src="player_info", timeout=20)
     else:
         raise StepError("네일을 3번 시도했는데 못 골랐어요.")
-    step("감독 시작 확인", (599, 1150), "tut_skip", src="team_confirm", timeout=90)
+    step("감독 시작 확인", (599, 1150), "tut_skip", src="team_confirm", timeout=90, every=1.5)
 
 
 def phase_tutorial(rnd):
     img = wait_for("튜토리얼", ["tut_skip", "skip_confirm", "home"], timeout=60)
     if find(img, "tut_skip"):
-        step("튜토리얼 스킵", "tut_skip", "skip_confirm", src="tut_skip")
+        # 대사 창이 뜨는 연출 중에 누르면 씹혀서, 안 넘어가면 1.2초마다 다시 누름 (스킵 버튼이 보일 때만)
+        step("튜토리얼 스킵", "tut_skip", "skip_confirm", src="tut_skip", every=1.2)
     if not find(capture(), "home") or find(capture(), "skip_confirm"):
-        step("스킵 확인", (594, 1005), "home", src="skip_confirm", gone="skip_confirm", timeout=40)
+        step("스킵 확인", (594, 1005), "home", src="skip_confirm", gone="skip_confirm", timeout=40, every=1.2)
 
 
 def phase_tickets(rnd):
