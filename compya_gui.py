@@ -117,7 +117,7 @@ class App:
         self.busy = False
 
         root.title(f"컴프야 리세 매크로 v{core.VERSION}")
-        root.geometry("520x720")
+        root.geometry("560x760")
         cfg = self.load_config()
 
         pad = {"padx": 6, "pady": 3}
@@ -138,6 +138,13 @@ class App:
         self.device_box.grid(row=1, column=1, sticky="ew", **pad)
         ttk.Button(f, text="연결 확인", command=lambda: self.task(self.check_devices)).grid(row=1, column=2, **pad)
 
+        ttk.Label(f, text="돌릴 기기").grid(row=3, column=0, sticky="w", **pad)
+        self.dev_frame = ttk.Frame(f)
+        self.dev_frame.grid(row=3, column=1, columnspan=2, sticky="w")
+        self.dev_vars = {}
+        self.procs = {}                 # 기기 → 리세 돌리는 프로세스
+        self.set_device_list(cfg.get("devices", [cfg["device"]]), cfg.get("run_devices"))
+
         ttk.Label(f, text="게임 패키지").grid(row=2, column=0, sticky="w", **pad)
         self.package_box = ttk.Combobox(f, textvariable=self.package)
         self.package_box.grid(row=2, column=1, sticky="ew", **pad)
@@ -157,7 +164,7 @@ class App:
         ttk.Button(b, text="스샷 폴더 열기", command=lambda: self.open_folder("shots")).grid(row=0, column=1, sticky="ew", **pad)
         ttk.Button(b, text="결과 폴더 열기", command=lambda: self.open_folder("results")).grid(row=0, column=2, sticky="ew", **pad)
         ttk.Button(b, text="결과 판정 테스트", command=lambda: self.task(core.check_current)).grid(row=1, column=0, sticky="ew", **pad)
-        ttk.Button(b, text="리세 시작", command=lambda: self.task(core.run)).grid(row=1, column=1, sticky="ew", **pad)
+        ttk.Button(b, text="리세 시작", command=self.start_reroll).grid(row=1, column=1, sticky="ew", **pad)
         ttk.Button(b, text="중지", command=self.stop).grid(row=1, column=2, sticky="ew", **pad)
 
         h = ttk.LabelFrame(root, text="스샷 단축키 (게임 보면서 눌러도 돼요)")
@@ -245,17 +252,21 @@ class App:
                 "update_repo": self.repo.get().strip(),
                 "auto_tune": core.AUTO_TUNE,
                 "verbose": core.VERBOSE,
+                "devices": list(self.dev_vars),
+                "run_devices": self.selected_devices(),
+                "first_device": (self.selected_devices() or [core.DEVICE])[0],
             }, fp, ensure_ascii=False, indent=2)
 
     # ---------- 속도 ----------
     def reset_speed(self):
-        if self.busy:
+        if self.busy or self.running():
             print("리세가 도는 중에는 초기화할 수 없어요. '중지' 후 눌러 주세요.")
             return
-        try:
-            os.remove(os.path.join(BASE, core.TUNING_FILE))
-        except FileNotFoundError:
-            pass
+        for f in [os.path.join(BASE, core.TUNING_FILE)] + self.tuning_files():
+            try:
+                os.remove(f)
+            except FileNotFoundError:
+                pass
         core.SPEED, core.CAMERA_WAIT, core._clean_streak = 1.0, 1.3, 0
         print("속도를 처음 값으로 되돌렸어요:", core.tuning_text())
 
@@ -269,6 +280,15 @@ class App:
         core.SPEED = min(core.SPEED_MAX, max(core.SPEED_MIN, 1 / x))
         core._clean_streak = 0
         core.save_tuning()
+        for f in self.tuning_files():       # 기기별 속도도 같이
+            cam = core.CAMERA_WAIT
+            try:
+                with open(f, encoding="utf-8") as fp:
+                    cam = float(json.load(fp).get("camera_wait", cam))
+            except Exception:
+                pass
+            with open(f, "w", encoding="utf-8") as fp:
+                json.dump({"speed": round(core.SPEED, 3), "camera_wait": cam, "clean_streak": 0}, fp)
         self.start_speed.set(f"{x:.1f}")
         print(f"속도를 x{x:.1f}로 맞췄어요. 여기서부터 자동 조절이 알아서 올리고 내려요.")
 
@@ -282,7 +302,7 @@ class App:
             pass
 
     def update_clicked(self):
-        if self.busy:
+        if self.busy or self.running():
             print("리세가 도는 중에는 업데이트할 수 없어요. '중지' 후 눌러 주세요.")
             return
         if getattr(sys, "frozen", False):
@@ -379,11 +399,59 @@ class App:
             return
         threading.Thread(target=core.take_shot, daemon=True).start()
 
+    def discover_devices(self):
+        """켜져 있는 LD 창을 ldconsole로 찾아서, ADB에 안 잡힌 창은 직접 연결"""
+        devs = core.list_devices()
+        ldc = os.path.join(os.path.dirname(core.ADB), "ldconsole.exe")
+        if os.path.exists(ldc):
+            try:
+                out = subprocess.run([ldc, "list2"], capture_output=True, timeout=15,
+                                     creationflags=core._NO_WINDOW).stdout.decode("cp949", errors="ignore")
+                for line in out.splitlines():
+                    parts = line.split(",")
+                    if len(parts) >= 5 and parts[0].strip().isdigit() and parts[4].strip() == "1":
+                        idx = int(parts[0])
+                        emu, ip = f"emulator-{5554 + idx * 2}", f"127.0.0.1:{5555 + idx * 2}"
+                        if emu not in devs and ip not in devs:
+                            core.adb("connect", ip, device=False, timeout=10)
+                devs = core.list_devices()
+            except Exception as e:
+                print("LD 창 목록 확인 실패:", e)
+        # 같은 창이 emulator-5554 / 127.0.0.1:5555 로 두 번 잡히면 하나만
+        out = []
+        for d in devs:
+            if d.startswith("127.0.0.1:"):
+                try:
+                    if f"emulator-{int(d.split(':')[1]) - 1}" in devs:
+                        continue
+                except ValueError:
+                    pass
+            out.append(d)
+        return out
+
+    def set_device_list(self, devs, checked=None):
+        for w in self.dev_frame.winfo_children():
+            w.destroy()
+        old = {d: v.get() for d, v in self.dev_vars.items()}
+        self.dev_vars = {}
+        for i, d in enumerate(devs):
+            on = old.get(d, True if checked is None else d in checked)
+            v = tk.BooleanVar(value=on)
+            self.dev_vars[d] = v
+            ttk.Checkbutton(self.dev_frame, text=f"기기{i + 1} ({d})", variable=v).pack(side="left", padx=4)
+
+    def selected_devices(self):
+        return [d for d, v in self.dev_vars.items() if v.get()]
+
+    def label_of(self, dev):
+        return f"기기{list(self.dev_vars).index(dev) + 1}" if dev in self.dev_vars else dev
+
     def check_devices(self):
         if not os.path.isfile(core.ADB):
             print(f"adb.exe 를 못 찾았어요: {core.ADB}\n'찾기'로 LD플레이어 폴더의 adb.exe 를 골라 주세요.")
             return
-        devs = core.list_devices()
+        devs = self.discover_devices()
+        self.root.after(0, lambda: self.set_device_list(devs))
         self.root.after(0, lambda: self.device_box.configure(values=devs))
         if not devs:
             print("연결된 기기가 없어요. LD플레이어를 켜고 설정 > 기타 설정 > ADB 디버깅을 '로컬 연결 열기'로 해 주세요.")
@@ -406,8 +474,55 @@ class App:
         if len(pk) > 1:
             print("여러 개가 나오면 '게임 패키지' 칸에서 컴프야를 골라 주세요.")
 
+    def running(self):
+        return [d for d, p in self.procs.items() if p.poll() is None]
+
+    def start_reroll(self):
+        if self.busy or self.running():
+            print("이미 돌고 있어요. 다시 시작하려면 '중지'를 먼저 눌러 주세요.")
+            return
+        try:
+            self.apply()
+        except Exception as e:
+            print("설정 오류:", e)
+            return
+        devs = self.selected_devices() or [core.DEVICE]
+        if getattr(sys, "frozen", False):
+            if len(devs) > 1:
+                print("exe 버전은 기기 하나만 돼요. '리세매크로 실행.bat'으로 켜면 여러 기기를 돌릴 수 있어요.")
+            core.DEVICE = devs[0]
+            self.task(core.run)
+            return
+        exe = sys.executable
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+        for dev in devs:
+            tag = core.device_tag(dev)
+            try:
+                os.remove(os.path.join(BASE, f"stop_{tag}.flag"))
+            except FileNotFoundError:
+                pass
+            p = subprocess.Popen([exe, "-u", os.path.join(BASE, "compya_reroll.py"), "--device", dev],
+                                 cwd=BASE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 creationflags=core._NO_WINDOW)
+            self.procs[dev] = p
+            threading.Thread(target=self.pump, args=(dev, p), daemon=True).start()
+        print(f"리세 시작: {', '.join(self.label_of(d) for d in devs)}")
+
+    def pump(self, dev, p):
+        name = self.label_of(dev)
+        for raw in p.stdout:
+            line = raw.decode("utf-8", errors="replace").rstrip()
+            if line:
+                self.q.put(f"[{name}] {line}\n")
+        self.q.put(f"[{name}] (끝)\n")
+
     def stop(self):
         core.STOP.set()
+        for dev in self.running():
+            try:
+                open(os.path.join(BASE, f"stop_{core.device_tag(dev)}.flag"), "w").close()
+            except Exception:
+                pass
         print("중지 요청했어요. 지금 하던 동작이 끝나면 멈춰요.")
 
     def browse_adb(self):
@@ -424,12 +539,35 @@ class App:
             subprocess.Popen(["xdg-open", path])
 
     # ---------- 로그 ----------
+    def tuning_files(self):
+        return [os.path.join(BASE, f"tuning_{core.device_tag(d)}.json") for d in self.dev_vars]
+
     def speed_text(self):
         # 대기 배율이 0.8이면 기다리는 시간이 80% → 체감 속도는 1/0.8 = 1.25배
-        return f"현재 속도 x{1 / core.SPEED:.2f} (카메라 대기 {core.CAMERA_WAIT:.1f}초)"
+        if len(self.dev_vars) <= 1:
+            sp = core.SPEED
+            f = self.tuning_files()
+            if f and os.path.exists(f[0]):
+                try:
+                    with open(f[0], encoding="utf-8") as fp:
+                        sp = float(json.load(fp).get("speed", sp))
+                except Exception:
+                    pass
+            return f"현재 속도 x{1 / sp:.2f}"
+        parts = []
+        for i, f in enumerate(self.tuning_files()):
+            sp = core.SPEED
+            try:
+                with open(f, encoding="utf-8") as fp:
+                    sp = float(json.load(fp).get("speed", sp))
+            except Exception:
+                pass
+            parts.append(f"{i + 1}번 x{1 / sp:.1f}")
+        return "현재 속도 " + " / ".join(parts)
 
     def poll(self):
-        if hasattr(self, "speed_label"):
+        self._tick = getattr(self, "_tick", 0) + 1
+        if hasattr(self, "speed_label") and self._tick % 10 == 0:
             t = self.speed_text()
             if self.speed_label.cget("text") != t:
                 self.speed_label.configure(text=t)
@@ -447,6 +585,8 @@ class App:
         self.root.after(100, self.poll)
 
     def on_close(self):
+        if self.running():
+            self.stop()
         core.STOP.set()
         self.hotkey.clear()
         try:

@@ -8,3 +8,6 @@ backup/
 dist/
 build/
 progress.json
+progress_*.json
+tuning_*.json
+stop_*.flag
