@@ -65,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "pref_on": 0.95, "pref_off": 0.95, "overlay_na
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "1.4.3"
+VERSION = "1.4.4"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -77,7 +77,7 @@ SPEED = 1.0              # 고정 대기 시간 배율 (작을수록 빠름)
 CAMERA_WAIT = 1.3        # 주력 선수 화면에서 카메라가 멈추길 기다리는 시간
 SPEED_MIN, SPEED_MAX = 0.2, 1.6      # 최대 x5.0 빠르게 ~ x0.6 느리게
 CAMERA_MIN, CAMERA_MAX = 0.6, 2.5
-CLEAN_TO_SPEEDUP = 3     # 이만큼 연속으로 깔끔하면 한 단계 빠르게
+CLEAN_TO_SPEEDUP = 2     # 이만큼 연속으로 깔끔하면 한 단계 빠르게
 _clean_streak = 0
 _stats = {"retaps": 0, "wrong_pick": 0}
 
@@ -136,14 +136,14 @@ def tune_after_round():
         if _clean_streak >= CLEAN_TO_SPEEDUP:
             _clean_streak = 0
             old = tuning_text()
-            SPEED = max(SPEED_MIN, SPEED * 0.9)
+            SPEED = max(SPEED_MIN, SPEED * 0.85)
             CAMERA_WAIT = max(CAMERA_MIN, CAMERA_WAIT - 0.1)
             if tuning_text() != old:
                 dbg(f"  ⚡ {CLEAN_TO_SPEEDUP}판 연속 깔끔해서 더 빠르게: {tuning_text()}")
     else:
         _clean_streak = 0
-        if r >= 2:
-            SPEED = min(SPEED_MAX, SPEED * 1.15)
+        if r >= 3:
+            SPEED = min(SPEED_MAX, SPEED * 1.1)
             dbg(f"  🐢 다시 누른 단계가 {r}번 있어서 조금 느리게: {tuning_text()}")
     save_tuning()
 
@@ -1014,7 +1014,7 @@ def run():
             slow = sorted(_timing.items(), key=lambda kv: -kv[1])[:3]
             dbg(f"  오래 걸린 단계: " + ", ".join(f"{k} {v:.1f}초" for k, v in slow))
             mark = "★ " if ok else ""
-            print(f"[{datetime.datetime.now():%H:%M}] {mark}{rnd}회차 | {_last_card or '-'} | {fmt_time(took)}")
+            print(f"[{datetime.datetime.now():%H:%M}] {mark}{rnd}회차 | {_last_card or '-'} | {fmt_time(took)} | x{1 / SPEED:.1f}")
             if ok:
                 alert()
                 print(f"\n성공! 노리던 카드가 나왔어요. {rnd}회차, 이번 실행 {fmt_time(time.time() - start)}")
