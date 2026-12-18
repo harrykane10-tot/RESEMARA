@@ -186,7 +186,7 @@ class App:
         st.grid(row=3, column=0, columnspan=3, sticky="w")
         ttk.Label(st, text="속도 직접 정하기  x").pack(side="left", padx=(6, 0), pady=3)
         self.start_speed = tk.StringVar(value=f"{1 / core.SPEED:.1f}")
-        ttk.Spinbox(st, from_=0.7, to=2.0, increment=0.1, width=5, format="%.1f",
+        ttk.Spinbox(st, from_=0.7, to=5.0, increment=0.1, width=5, format="%.1f",
                     textvariable=self.start_speed).pack(side="left", pady=3)
         ttk.Button(st, text="이 속도로 맞추기", command=self.set_speed).pack(side="left", **pad)
         ttk.Label(st, text="(그다음은 자동 조절이 알아서)", foreground="#666").pack(side="left")
@@ -265,7 +265,7 @@ class App:
         except ValueError:
             print("속도는 1.3 처럼 숫자로 적어 주세요.")
             return
-        x = min(2.0, max(0.7, x))
+        x = min(5.0, max(0.7, x))
         core.SPEED = min(core.SPEED_MAX, max(core.SPEED_MIN, 1 / x))
         core._clean_streak = 0
         core.save_tuning()

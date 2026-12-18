@@ -65,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "pref_on": 0.95, "pref_off": 0.95, "overlay_na
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -75,7 +75,7 @@ AUTO_TUNE = True
 TUNING_FILE = "tuning.json"
 SPEED = 1.0              # 고정 대기 시간 배율 (작을수록 빠름)
 CAMERA_WAIT = 1.3        # 주력 선수 화면에서 카메라가 멈추길 기다리는 시간
-SPEED_MIN, SPEED_MAX = 0.5, 1.6
+SPEED_MIN, SPEED_MAX = 0.2, 1.6      # 최대 x5.0 빠르게 ~ x0.6 느리게
 CAMERA_MIN, CAMERA_MAX = 0.6, 2.5
 CLEAN_TO_SPEEDUP = 3     # 이만큼 연속으로 깔끔하면 한 단계 빠르게
 _clean_streak = 0
