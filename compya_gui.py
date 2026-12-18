@@ -8,6 +8,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -29,6 +30,7 @@ DEFAULTS = {
     "update_repo": "harrykane10-tot/RESEMARA",
     "auto_tune": True,
     "verbose": False,
+    "auto_restart": True,
 }
 
 
@@ -143,6 +145,8 @@ class App:
         self.dev_frame.grid(row=3, column=1, columnspan=2, sticky="w")
         self.dev_vars = {}
         self.procs = {}                 # 기기 → 리세 돌리는 프로세스
+        self.user_stopped = set()       # '중지'로 멈춘 기기 (자동 재시작 안 함)
+        self.restarts = {}              # 기기 → 연속 자동 재시작 횟수
         self.set_device_list(cfg.get("devices", [cfg["device"]]), cfg.get("run_devices"))
 
         ttk.Label(f, text="게임 패키지").grid(row=2, column=0, sticky="w", **pad)
@@ -197,6 +201,9 @@ class App:
                     textvariable=self.start_speed).pack(side="left", pady=3)
         ttk.Button(st, text="이 속도로 맞추기", command=self.set_speed).pack(side="left", **pad)
         ttk.Label(st, text="(그다음은 자동 조절이 알아서)", foreground="#666").pack(side="left")
+        self.auto_restart = tk.BooleanVar(value=bool(cfg.get("auto_restart", True)))
+        ttk.Checkbutton(u, text="기기가 오류로 멈추면 자동으로 다시 시작 (LD가 꺼졌으면 다시 켜기, 연속 3번까지)",
+                        variable=self.auto_restart).grid(row=4, column=0, columnspan=3, sticky="w", **pad)
         self.verbose = tk.BooleanVar(value=bool(cfg.get("verbose", False)))
         ttk.Checkbutton(u, text="자세한 로그 (단계마다 표시, 문제 생겼을 때만 켜기)",
                         variable=self.verbose).grid(row=2, column=0, columnspan=3, sticky="w", **pad)
@@ -253,6 +260,7 @@ class App:
                 "auto_tune": core.AUTO_TUNE,
                 "verbose": core.VERBOSE,
                 "devices": list(self.dev_vars),
+                "auto_restart": bool(self.auto_restart.get()),
                 "run_devices": self.selected_devices(),
                 "first_device": (self.selected_devices() or [core.DEVICE])[0],
             }, fp, ensure_ascii=False, indent=2)
@@ -478,8 +486,8 @@ class App:
         return [d for d, p in self.procs.items() if p.poll() is None]
 
     def start_reroll(self):
-        if self.busy or self.running():
-            print("이미 돌고 있어요. 다시 시작하려면 '중지'를 먼저 눌러 주세요.")
+        if self.busy:
+            print("다른 작업이 돌고 있어요. 끝난 뒤 다시 눌러 주세요.")
             return
         try:
             self.apply()
@@ -493,20 +501,32 @@ class App:
             core.DEVICE = devs[0]
             self.task(core.run)
             return
-        exe = sys.executable
+        running = self.running()
+        todo = [d for d in devs if d not in running]
+        if not todo:
+            print("체크한 기기가 전부 이미 돌고 있어요.")
+            return
+        for dev in todo:
+            self.user_stopped.discard(dev)
+            self.restarts[dev] = 0
+            self.spawn(dev)
+        msg = f"리세 시작: {', '.join(self.label_of(d) for d in todo)}"
+        if running:
+            msg += f" (이미 도는 중: {', '.join(self.label_of(d) for d in running)})"
+        print(msg)
+
+    def spawn(self, dev):
+        tag = core.device_tag(dev)
+        try:
+            os.remove(os.path.join(BASE, f"stop_{tag}.flag"))
+        except FileNotFoundError:
+            pass
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
-        for dev in devs:
-            tag = core.device_tag(dev)
-            try:
-                os.remove(os.path.join(BASE, f"stop_{tag}.flag"))
-            except FileNotFoundError:
-                pass
-            p = subprocess.Popen([exe, "-u", os.path.join(BASE, "compya_reroll.py"), "--device", dev],
-                                 cwd=BASE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                 creationflags=core._NO_WINDOW)
-            self.procs[dev] = p
-            threading.Thread(target=self.pump, args=(dev, p), daemon=True).start()
-        print(f"리세 시작: {', '.join(self.label_of(d) for d in devs)}")
+        p = subprocess.Popen([sys.executable, "-u", os.path.join(BASE, "compya_reroll.py"), "--device", dev],
+                             cwd=BASE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             creationflags=core._NO_WINDOW)
+        self.procs[dev] = p
+        threading.Thread(target=self.pump, args=(dev, p), daemon=True).start()
 
     def pump(self, dev, p):
         name = self.label_of(dev)
@@ -514,10 +534,71 @@ class App:
             line = raw.decode("utf-8", errors="replace").rstrip()
             if line:
                 self.q.put(f"[{name}] {line}\n")
-        self.q.put(f"[{name}] (끝)\n")
+                if "회차 |" in line:
+                    self.restarts[dev] = 0          # 한 판이라도 돌았으면 연속 횟수 초기화
+        code = p.wait()
+        if code == 3:
+            self.q.put(f"[{name}] 성공해서 이 기기는 멈췄어요.\n")
+        elif code != 0 and dev not in self.user_stopped and self.auto_restart.get():
+            n = self.restarts.get(dev, 0) + 1
+            if n <= 3:
+                self.restarts[dev] = n
+                self.q.put(f"[{name}] 오류로 멈춰서 10초 뒤 자동으로 다시 시작해요 ({n}/3)\n")
+                time.sleep(10)
+                if dev not in self.user_stopped:
+                    self.ensure_device(dev)
+                    if dev not in self.user_stopped:
+                        self.spawn(dev)
+                return
+            self.q.put(f"[{name}] 연속 3번 다시 시작해도 안 돼서 멈췄어요. 화면을 확인해 주세요.\n")
+        else:
+            self.q.put(f"[{name}] (멈춤)\n")
+
+    def ld_index(self, dev):
+        try:
+            if dev.startswith("emulator-"):
+                return (int(dev.split("-")[1]) - 5554) // 2
+            if dev.startswith("127.0.0.1:"):
+                return (int(dev.split(":")[1]) - 5555) // 2
+        except ValueError:
+            pass
+        return None
+
+    def ensure_device(self, dev):
+        """기기가 연결이 끊겼으면(LD가 꺼졌으면) 다시 켜고 부팅될 때까지 기다리기"""
+        def connected():
+            return dev in core.list_devices()
+
+        def booted():
+            r = subprocess.run([core.ADB, "-s", dev, "shell", "getprop", "sys.boot_completed"],
+                               capture_output=True, timeout=10, creationflags=core._NO_WINDOW)
+            return r.stdout.decode(errors="ignore").strip() == "1"
+        try:
+            if connected() and booted():
+                return
+            name = self.label_of(dev)
+            idx = self.ld_index(dev)
+            ldc = os.path.join(os.path.dirname(core.ADB), "ldconsole.exe")
+            if idx is not None and os.path.exists(ldc):
+                self.q.put(f"[{name}] LD플레이어가 꺼져 있어서 다시 켤게요.\n")
+                subprocess.run([ldc, "launch", "--index", str(idx)], capture_output=True, timeout=30,
+                               creationflags=core._NO_WINDOW)
+            for _ in range(60):                     # 최대 3분 부팅 대기
+                if dev in self.user_stopped:
+                    return
+                time.sleep(3)
+                if dev.startswith("127.0.0.1:"):
+                    core.adb("connect", dev, device=False, timeout=10)
+                if connected() and booted():
+                    time.sleep(5)
+                    return
+            self.q.put(f"[{name}] LD플레이어가 다시 안 켜져요. 직접 켜 주세요.\n")
+        except Exception as e:
+            self.q.put(f"[{self.label_of(dev)}] 기기 확인 실패: {e}\n")
 
     def stop(self):
         core.STOP.set()
+        self.user_stopped.update(self.dev_vars)    # 자동 재시작 대기 중인 기기도 멈추게
         for dev in self.running():
             try:
                 open(os.path.join(BASE, f"stop_{core.device_tag(dev)}.flag"), "w").close()
