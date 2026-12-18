@@ -65,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "pref_on": 0.95, "pref_off": 0.95, "overlay_na
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "1.6.1"
+VERSION = "1.6.2"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -301,11 +301,8 @@ def alert():
 
 
 # ---------- 단계 진행 ----------
-STOP_FILE = ""             # 여러 기기 동시 실행 때: 창이 이 파일을 만들면 멈춤
-
-
 def check_stop():
-    if STOP.is_set() or (STOP_FILE and os.path.exists(STOP_FILE)):
+    if STOP.is_set():
         raise KeyboardInterrupt
 
 
@@ -966,9 +963,16 @@ def run():
         sys.exit(f"LD플레이어 해상도가 {img.shape[1]}x{img.shape[0]} 이에요. 900x1600 세로로 맞춰 주세요.")
 
     global RUN_DIR, _combined, _last_card, _final_img, _clean_streak
-    RUN_DIR = os.path.join("results", datetime.datetime.now().strftime("%Y%m%d_%H%M%S") + (f"_{device_tag()}" if MULTI else ""))
+    RUN_DIR = os.path.join("results", datetime.datetime.now().strftime("%Y%m%d_%H%M%S"))
     os.makedirs(RUN_DIR, exist_ok=True)
     dbg("결과 사진 폴더:", RUN_DIR)
+    # 여러 기기 버전(v1.6.x)에서 쓰던 기록이 더 최신이면 이어받기
+    import shutil
+    for name in ("progress", "tuning"):
+        per = f"{name}_{DEVICE.replace(':', '_')}.json"
+        one = f"{name}.json"
+        if os.path.exists(per) and (not os.path.exists(one) or os.path.getmtime(per) > os.path.getmtime(one)):
+            shutil.copy(per, one)
     load_tuning()
     dbg(f"버전 {VERSION} / 자동 속도 조절 {'켜짐' if AUTO_TUNE else '꺼짐'} ({tuning_text()})")
     STOP.clear()
@@ -1022,7 +1026,7 @@ def run():
                 alert()
                 print(f"\n성공! 노리던 카드가 나왔어요. {rnd}회차, 이번 실행 {fmt_time(time.time() - start)}")
                 print("※ 계정 연동(구글/하이브)을 꼭 해 두세요. 게스트 상태로 두면 날아갈 수 있어요.")
-                return "success"
+                return
             dbg(f"  {rnd}회차 실패, 초기화 완료")
             tune_after_round()
             rnd += 1
@@ -1030,11 +1034,8 @@ def run():
         tune_on_trouble("단계가 막혀서 멈췄어요")
         alert()
         print(f"\n멈췄어요: {e}\n그때 화면은 {RUN_DIR} 폴더에 저장했어요.")
-        return "error"
     except KeyboardInterrupt:
         print("\n중지했어요. 다시 '리세 시작'을 누르면 멈춘 단계부터 이어서 해요.")
-        return "stopped"
-    return "done"
 
 
 PHASE_NAMES_KO = {"team": "팀 선택", "tutorial": "튜토리얼", "tickets": "티켓 받기", "scout": "스카우트",
@@ -1071,66 +1072,13 @@ def check_current(image_path=None):
     print("판정 결과:", judge(img) or "노리는 선수 없음")
 
 
-MULTI = False              # 여러 기기 동시 실행 중인지 (기기마다 진행 기록/속도/결과 폴더 따로)
-
-
-def device_tag(dev=None):
-    """파일 이름에 쓸 수 있게: 'emulator-5554' / '127.0.0.1:5557' → '127.0.0.1_5557'"""
-    return (dev or DEVICE).replace(":", "_").replace("/", "_")
-
-
-def setup_for_device(dev):
-    """이 프로세스를 기기 하나 전용으로: 설정은 config.json, 기록 파일은 기기별로"""
-    global DEVICE, ADB, PACKAGE, TARGETS, AUTO_TUNE, VERBOSE, PROGRESS_FILE, TUNING_FILE, STOP_FILE, MULTI
-    try:
-        with open("config.json", encoding="utf-8") as fp:
-            cfg = json.load(fp)
-    except Exception:
-        cfg = {}
-    ADB = cfg.get("adb", ADB)
-    PACKAGE = cfg.get("package", PACKAGE)
-    TARGETS = [l.strip() for l in str(cfg.get("targets", "\n".join(TARGETS))).splitlines() if l.strip()]
-    AUTO_TUNE = bool(cfg.get("auto_tune", AUTO_TUNE))
-    VERBOSE = bool(cfg.get("verbose", VERBOSE))
-    DEVICE = dev
-    MULTI = True
-    tag = device_tag(dev)
-    PROGRESS_FILE = f"progress_{tag}.json"
-    TUNING_FILE = f"tuning_{tag}.json"
-    STOP_FILE = f"stop_{tag}.flag"
-    try:
-        os.remove(STOP_FILE)
-    except FileNotFoundError:
-        pass
-    # 예전(기기 하나) 기록이 있으면 첫 기기가 이어받기
-    import shutil
-    for old, new in (("tuning.json", TUNING_FILE), ("progress.json", PROGRESS_FILE)):
-        if os.path.exists(old) and not os.path.exists(new) and cfg.get("first_device") == dev:
-            shutil.copy(old, new)
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--shot", action="store_true")
     ap.add_argument("--packages", action="store_true")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--image")
-    ap.add_argument("--device", help="이 기기만 리세 (창에서 여러 기기를 동시에 돌릴 때 씀)")
     a = ap.parse_args()
-    if os.environ.get("COMPYA_TEST_HOOK"):        # 개발용 시험 장치 (평소엔 안 씀)
-        import importlib
-        importlib.import_module(os.environ["COMPYA_TEST_HOOK"]).install(sys.modules[__name__])
-    if a.device:
-        setup_for_device(a.device)
-        try:
-            result = run()
-        except SystemExit:
-            raise
-        except Exception as e:                  # 예상 못 한 오류도 창에서 다시 시작할 수 있게
-            print(f"\n멈췄어요: 예상 못 한 오류 {e!r}")
-            result = "error"
-        # 창이 결과를 알 수 있게: 0 중지/끝, 2 오류(자동 재시작 대상), 3 성공
-        sys.exit({"success": 3, "error": 2}.get(result, 0))
     if a.packages:
         print("\n".join(list_packages()) or "컴투스 게임을 못 찾았어요.")
     elif a.shot:
