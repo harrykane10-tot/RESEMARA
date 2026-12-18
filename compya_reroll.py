@@ -61,7 +61,7 @@ THRESHOLDS = {"impact_995": 0.97, "pref_on": 0.95, "pref_off": 0.95, "overlay_na
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -492,6 +492,14 @@ def name_match(text, target):
     return jamo_score([text], target) >= NAME_SIM
 
 
+def card_grade(img):
+    """조합 결과 큰 카드의 등급. 임팩트 카드는 연두색 테두리/배경이 넓게 깔려 있어서 색으로 구분."""
+    x1, y1, x2, y2 = RESULT_CARD
+    hsv = cv2.cvtColor(img[y1:y2, x1:x2], cv2.COLOR_BGR2HSV)
+    lime = ((hsv[..., 0] >= 28) & (hsv[..., 0] <= 45) & (hsv[..., 1] > 120) & (hsv[..., 2] > 120)).mean()
+    return "임팩트" if lime > 0.08 else "시그니처"
+
+
 def judge(img):
     """조합 결과 화면의 가운데 큰 카드에서 노리는 선수(+클래스)를 찾는다"""
     # 골라진 카드 한 장만 읽기: 이름 자리 먼저, 못 읽었을 때만 카드 전체
@@ -501,7 +509,7 @@ def judge(img):
         name_lines = ocr_lines(img, RESULT_CARD)
     dbg("  결과 카드 이름:", " | ".join(name_lines) or "(못 읽음)")
     global _last_card
-    _last_card = next((l.strip() for l in name_lines if l.strip()), "")
+    _last_card = f"{card_grade(img)} " + next((l.strip() for l in name_lines if l.strip()), "(이름 못 읽음)")
     targets = [t for t in map(parse_target, TARGETS) if t]
     named = [(c, n, line) for (c, n), line in zip(targets, [l for l in TARGETS if parse_target(l)])
              if any(name_match(l, n) for l in name_lines)]
