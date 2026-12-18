@@ -65,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "pref_on": 0.95, "pref_off": 0.95, "overlay_na
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "1.6.2"
+VERSION = "1.7.0"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -921,6 +921,76 @@ def resume_point():
     raise StepError("어느 단계였는지 기록이 없어서 멈췄어요. 팀 선택 화면이나 홈 화면에서 다시 시작해 주세요.")
 
 
+# ---------- 튕김 방지: 주기적으로 다시 켜기 ----------
+RESTART_GAME_EVERY = 4     # 이 판수마다 게임을 껐다 켬 (게임 메모리 비우기). 0 = 안 함
+RESTART_LD_EVERY = 12      # 이 판수마다 LD플레이어를 껐다 켬 (LD 메모리 비우기). 0 = 안 함
+
+
+def ld_index():
+    try:
+        if DEVICE.startswith("emulator-"):
+            return (int(DEVICE.split("-")[1]) - 5554) // 2
+        if DEVICE.startswith("127.0.0.1:"):
+            return (int(DEVICE.split(":")[1]) - 5555) // 2
+    except ValueError:
+        pass
+    return None
+
+
+def wait_game_ready():
+    """게임이 켜져서 팀 선택 화면(초기화 직후 상태)이 나올 때까지"""
+    for _ in range(60):                         # 바탕화면이 사라질 때까지 (최대 30초)
+        nap(0.5)
+        try:
+            if not find(capture(), "launcher"):
+                break
+        except GameCrashed:
+            pass
+    wait_for("게임 로딩", TEAM_SCREENS + ["home", "tut_skip", "club"], timeout=240)
+
+
+def restart_game():
+    """게임만 껐다 켜기 (10~30초)"""
+    dbg("  튕김 방지: 게임을 껐다 켤게요")
+    if PACKAGE:
+        adb("shell", "am", "force-stop", PACKAGE)
+    else:
+        adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    time.sleep(2)
+    launch_game()
+    wait_game_ready()
+
+
+def restart_ld():
+    """LD플레이어 자체를 껐다 켜기 (1분 안팎). ldconsole 이 없으면 게임만 다시 켬."""
+    global _shell
+    idx = ld_index()
+    ldc = os.path.join(os.path.dirname(ADB), "ldconsole.exe")
+    if idx is None or not os.path.exists(ldc):
+        restart_game()
+        return
+    dbg("  튕김 방지: LD플레이어를 껐다 켤게요")
+    subprocess.run([ldc, "quit", "--index", str(idx)], capture_output=True, timeout=60, creationflags=_NO_WINDOW)
+    time.sleep(6)
+    subprocess.run([ldc, "launch", "--index", str(idx)], capture_output=True, timeout=60, creationflags=_NO_WINDOW)
+    _shell = None                               # 예전 adb 연결은 버리고 새로
+    for _ in range(80):                         # 최대 4분 부팅 대기
+        check_stop()
+        time.sleep(3)
+        if DEVICE.startswith("127.0.0.1:"):
+            adb("connect", DEVICE, device=False, timeout=10)
+        try:
+            if adb("shell", "getprop", "sys.boot_completed", timeout=10).strip() == "1":
+                break
+        except Exception:
+            pass
+    else:
+        raise StepError("LD플레이어를 다시 켰는데 부팅이 안 끝나요.")
+    time.sleep(5)
+    launch_game()
+    wait_game_ready()
+
+
 def launch_game():
     if PACKAGE:
         adb("shell", "monkey", "-p", PACKAGE, "-c", "android.intent.category.LAUNCHER", "1")
@@ -1029,6 +1099,18 @@ def run():
                 return
             dbg(f"  {rnd}회차 실패, 초기화 완료")
             tune_after_round()
+            # 튕김 방지: 판 사이(초기화 직후)에 주기적으로 다시 켜기
+            try:
+                if RESTART_LD_EVERY and done_rounds % RESTART_LD_EVERY == 0:
+                    t0 = time.time()
+                    restart_ld()
+                    print(f"[{datetime.datetime.now():%H:%M}] 튕김 방지: LD플레이어 다시 켬 ({fmt_time(time.time() - t0)})")
+                elif RESTART_GAME_EVERY and done_rounds % RESTART_GAME_EVERY == 0:
+                    t0 = time.time()
+                    restart_game()
+                    print(f"[{datetime.datetime.now():%H:%M}] 튕김 방지: 게임 다시 켬 ({fmt_time(time.time() - t0)})")
+            except GameCrashed:
+                relaunch_game()
             rnd += 1
     except StepError as e:
         tune_on_trouble("단계가 막혀서 멈췄어요")

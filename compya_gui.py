@@ -29,6 +29,8 @@ DEFAULTS = {
     "update_repo": "harrykane10-tot/RESEMARA",
     "auto_tune": True,
     "verbose": False,
+    "restart_game_every": 4,
+    "restart_ld_every": 12,
 }
 
 
@@ -117,7 +119,7 @@ class App:
         self.busy = False
 
         root.title(f"컴프야 리세 매크로 v{core.VERSION}")
-        root.geometry("520x720")
+        root.geometry("540x780")
         cfg = self.load_config()
 
         pad = {"padx": 6, "pady": 3}
@@ -190,6 +192,15 @@ class App:
                     textvariable=self.start_speed).pack(side="left", pady=3)
         ttk.Button(st, text="이 속도로 맞추기", command=self.set_speed).pack(side="left", **pad)
         ttk.Label(st, text="(그다음은 자동 조절이 알아서)", foreground="#666").pack(side="left")
+        rs = ttk.Frame(u)
+        rs.grid(row=4, column=0, columnspan=3, sticky="w")
+        ttk.Label(rs, text="튕김 방지: 게임").pack(side="left", padx=(6, 0), pady=3)
+        self.rg_every = tk.StringVar(value=str(cfg.get("restart_game_every", 4)))
+        ttk.Spinbox(rs, from_=0, to=50, width=4, textvariable=self.rg_every).pack(side="left")
+        ttk.Label(rs, text="판마다, LD").pack(side="left", padx=4)
+        self.rl_every = tk.StringVar(value=str(cfg.get("restart_ld_every", 12)))
+        ttk.Spinbox(rs, from_=0, to=100, width=4, textvariable=self.rl_every).pack(side="left")
+        ttk.Label(rs, text="판마다 다시 켜기 (0 = 안 함)").pack(side="left", padx=4)
         self.verbose = tk.BooleanVar(value=bool(cfg.get("verbose", False)))
         ttk.Checkbutton(u, text="자세한 로그 (단계마다 표시, 문제 생겼을 때만 켜기)",
                         variable=self.verbose).grid(row=2, column=0, columnspan=3, sticky="w", **pad)
@@ -235,6 +246,8 @@ class App:
         core.TARGETS = targets
         core.AUTO_TUNE = bool(self.auto_tune.get())
         core.VERBOSE = bool(self.verbose.get())
+        core.RESTART_GAME_EVERY = max(0, int(float(self.rg_every.get() or 0)))
+        core.RESTART_LD_EVERY = max(0, int(float(self.rl_every.get() or 0)))
 
         with open(CONFIG, "w", encoding="utf-8") as fp:
             json.dump({
@@ -245,6 +258,8 @@ class App:
                 "update_repo": self.repo.get().strip(),
                 "auto_tune": core.AUTO_TUNE,
                 "verbose": core.VERBOSE,
+                "restart_game_every": core.RESTART_GAME_EVERY,
+                "restart_ld_every": core.RESTART_LD_EVERY,
             }, fp, ensure_ascii=False, indent=2)
 
     # ---------- 속도 ----------
