@@ -175,8 +175,12 @@ class App:
         u.pack(fill="x", **pad)
         u.columnconfigure(1, weight=1)
         self.auto_tune = tk.BooleanVar(value=bool(cfg.get("auto_tune", True)))
-        ttk.Checkbutton(u, text="자동 속도 조절 (깔끔하면 빠르게, 문제 생기면 느리게)",
-                        variable=self.auto_tune).grid(row=0, column=0, columnspan=2, sticky="w", **pad)
+        sp = ttk.Frame(u)
+        sp.grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Checkbutton(sp, text="자동 속도 조절", variable=self.auto_tune).pack(side="left", **pad)
+        self.speed_label = ttk.Label(sp, text="", foreground="#0a6")
+        self.speed_label.pack(side="left", **pad)
+        core.load_tuning()                      # 저장된 속도를 창에 바로 보여 주려고
         ttk.Button(u, text="속도 초기화", command=self.reset_speed).grid(row=0, column=2, **pad)
         self.verbose = tk.BooleanVar(value=bool(cfg.get("verbose", False)))
         ttk.Checkbutton(u, text="자세한 로그 (단계마다 표시, 문제 생겼을 때만 켜기)",
@@ -399,7 +403,15 @@ class App:
             subprocess.Popen(["xdg-open", path])
 
     # ---------- 로그 ----------
+    def speed_text(self):
+        # 대기 배율이 0.8이면 기다리는 시간이 80% → 체감 속도는 1/0.8 = 1.25배
+        return f"현재 속도 x{1 / core.SPEED:.2f} (카메라 대기 {core.CAMERA_WAIT:.1f}초)"
+
     def poll(self):
+        if hasattr(self, "speed_label"):
+            t = self.speed_text()
+            if self.speed_label.cget("text") != t:
+                self.speed_label.configure(text=t)
         while not self.cmds.empty():
             if self.cmds.get_nowait() == "shot":
                 self.shot()
