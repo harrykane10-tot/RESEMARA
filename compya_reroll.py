@@ -65,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "pref_on": 0.95, "pref_off": 0.95, "overlay_na
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "1.4.4"
+VERSION = "1.5.0"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -83,6 +83,7 @@ _stats = {"retaps": 0, "wrong_pick": 0}
 
 
 VERBOSE = False          # True면 단계마다 자세한 로그, False면 회차/선수/시간만
+SKIP_SCOUT = True        # 실험: 티켓 받기/스카우트를 건너뛰고, 처음부터 있는 보관 카드로 조합
 _last_card = ""          # 이번 판 결과 카드에서 읽은 이름 (로그용)
 
 
@@ -724,6 +725,8 @@ def phase_tutorial(rnd):
 
 
 def phase_tickets(rnd):
+    if SKIP_SCOUT:
+        return
     go_home()
     step("구단 관리", (810, 1555), "club", src="home")
     step("도감 들어가기", (450, 535), "dex", src="club")
@@ -740,6 +743,8 @@ def phase_tickets(rnd):
 
 
 def phase_scout(rnd):
+    if SKIP_SCOUT:
+        return
     go_home()
     step("스카우트", (230, 1285), ["scout_pickup", "gen_scout"], src="home")
     img = step("일반 스카우트 탭", (750, 200), "gen_scout", src="scout_pickup")
@@ -811,8 +816,14 @@ def phase_combine(rnd):
         tap(*pos)
         nap(1.0)
         step("보호 아이템", (735, 737), "protect_popup", src="combine_screen")
-        step("임팩트 보호권", [(450, 540), (450, 1215)], "impact_995",
-             src="protect_popup", gone="protect_popup")
+        try:
+            step("임팩트 보호권", [(450, 540), (450, 1215)], "impact_995",
+                 src="protect_popup", gone="protect_popup")
+        except StepError:
+            if SKIP_SCOUT:
+                raise StepError("임팩트 보호권을 넣었는데 99.5%가 안 떠요. 스카우트 건너뛰기(실험)가 안 되는 것 같아요. "
+                                "창에서 '실험: 스카우트 건너뛰기'를 끄고 다시 시작해 주세요.")
+            raise
         step("조합하기", (667, 1490), "reveal_touch", src="impact_995", timeout=40)
         img = capture()
     _combined = True

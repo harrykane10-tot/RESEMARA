@@ -29,6 +29,7 @@ DEFAULTS = {
     "update_repo": "harrykane10-tot/RESEMARA",
     "auto_tune": True,
     "verbose": False,
+    "skip_scout": True,
 }
 
 
@@ -117,7 +118,7 @@ class App:
         self.busy = False
 
         root.title(f"컴프야 리세 매크로 v{core.VERSION}")
-        root.geometry("520x720")
+        root.geometry("520x760")
         cfg = self.load_config()
 
         pad = {"padx": 6, "pady": 3}
@@ -190,6 +191,9 @@ class App:
                     textvariable=self.start_speed).pack(side="left", pady=3)
         ttk.Button(st, text="이 속도로 맞추기", command=self.set_speed).pack(side="left", **pad)
         ttk.Label(st, text="(그다음은 자동 조절이 알아서)", foreground="#666").pack(side="left")
+        self.skip_scout = tk.BooleanVar(value=bool(cfg.get("skip_scout", True)))
+        ttk.Checkbutton(u, text="실험: 스카우트 건너뛰기 (처음부터 있는 카드로 조합, 안 되면 끄기)",
+                        variable=self.skip_scout).grid(row=4, column=0, columnspan=3, sticky="w", **pad)
         self.verbose = tk.BooleanVar(value=bool(cfg.get("verbose", False)))
         ttk.Checkbutton(u, text="자세한 로그 (단계마다 표시, 문제 생겼을 때만 켜기)",
                         variable=self.verbose).grid(row=2, column=0, columnspan=3, sticky="w", **pad)
@@ -235,6 +239,7 @@ class App:
         core.TARGETS = targets
         core.AUTO_TUNE = bool(self.auto_tune.get())
         core.VERBOSE = bool(self.verbose.get())
+        core.SKIP_SCOUT = bool(self.skip_scout.get())
 
         with open(CONFIG, "w", encoding="utf-8") as fp:
             json.dump({
@@ -245,6 +250,7 @@ class App:
                 "update_repo": self.repo.get().strip(),
                 "auto_tune": core.AUTO_TUNE,
                 "verbose": core.VERBOSE,
+                "skip_scout": core.SKIP_SCOUT,
             }, fp, ensure_ascii=False, indent=2)
 
     # ---------- 속도 ----------
