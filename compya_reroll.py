@@ -61,7 +61,7 @@ THRESHOLDS = {"impact_995": 0.97, "pref_on": 0.95, "pref_off": 0.95, "overlay_na
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "1.2.1"
+VERSION = "1.2.2"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -500,26 +500,49 @@ def card_grade(img):
     return "임팩트" if lime > 0.08 else "시그니처"
 
 
+KNOWN_CLASSES = ["베테랑", "안경 에이스", "FA선수", "여름사나이", "가을사나이", "라이징스타", "원투펀치", "프랜차이즈"]
+
+
+def snap(lines, choices, min_sim):
+    """OCR이 읽은 글자를 아는 이름 목록 중 가장 비슷한 것으로 맞추기 (없으면 None)"""
+    best, best_sc = None, 0.0
+    for c in choices:
+        sc = jamo_score(lines, c)
+        if sc > best_sc:
+            best, best_sc = c, sc
+    return best if best_sc >= min_sim else None
+
+
 def judge(img):
     """조합 결과 화면의 가운데 큰 카드에서 노리는 선수(+클래스)를 찾는다"""
-    # 골라진 카드 한 장만 읽기: 이름 자리 먼저, 못 읽었을 때만 카드 전체
-    # 보통 방식 + 흰 글씨만 남기는 방식 두 번 읽어서 하나라도 맞으면 인정
+    # 이름: 보통 방식 + 흰 글씨만 남기는 방식 두 번 읽어서 하나라도 맞으면 인정
     name_lines = ocr_lines(img, NAME_BOX, scale=3) + ocr_lines(img, NAME_BOX, scale=3, white_text=True)
     if not any(l.strip() for l in name_lines):
         name_lines = ocr_lines(img, RESULT_CARD)
+    # 클래스: 로그에 '베테랑 김승회'처럼 보여 주려고 매번 한 번 읽음
+    class_lines = ocr_lines(img, CLASS_BOX, scale=4)
     dbg("  결과 카드 이름:", " | ".join(name_lines) or "(못 읽음)")
+    dbg("  클래스 글자:", " | ".join(class_lines) or "(못 읽음)")
+
+    targets = [(t, line) for line in TARGETS for t in [parse_target(line)] if t]
+    named = [(c, n, line) for (c, n), line in targets if any(name_match(l, n) for l in name_lines)]
+
+    # 로그에 보일 '클래스 이름'
     global _last_card
-    _last_card = f"{card_grade(img)} " + next((l.strip() for l in name_lines if l.strip()), "(이름 못 읽음)")
-    targets = [t for t in map(parse_target, TARGETS) if t]
-    named = [(c, n, line) for (c, n), line in zip(targets, [l for l in TARGETS if parse_target(l)])
-             if any(name_match(l, n) for l in name_lines)]
+    grade = card_grade(img)
+    target_classes = [c for (c, _), _ in targets if c]
+    cls_txt = snap(class_lines, KNOWN_CLASSES + target_classes, CLASS_SIM)
+    if not cls_txt:
+        cls_txt = "시그니처" if grade == "시그니처" else (next((l.strip() for l in class_lines if l.strip()), "") or "?")
+    name_txt = named[0][1] if named else next((l.strip() for l in name_lines if l.strip()), "(이름 못 읽음)")
+    _last_card = f"{cls_txt} {name_txt}"
+
     if not named:
         return []
-    # 이름이 맞았을 때만 클래스 읽기
-    class_lines = []
+    # 클래스까지 적힌 목표면, 한 번 읽은 걸로 부족할 때 흰 글씨 방식으로 한 번 더
     if any(c for c, _, _ in named):
-        class_lines = ocr_lines(img, CLASS_BOX, scale=4) + ocr_lines(img, CLASS_BOX, scale=4, white_text=True)
-        dbg("  클래스 글자:", " | ".join(class_lines) or "(못 읽음)")
+        if any(c and class_score(class_lines, c) < CLASS_SIM for c, _, _ in named):
+            class_lines = class_lines + ocr_lines(img, CLASS_BOX, scale=4, white_text=True)
     hits = []
     for cls, name, line in named:
         if cls:
