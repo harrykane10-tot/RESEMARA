@@ -11,3 +11,4 @@ progress.json
 progress_*.json
 tuning_*.json
 stop_*.flag
+progress_log.txt

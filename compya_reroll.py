@@ -65,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "pref_on": 0.95, "pref_off": 0.95, "overlay_na
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "1.7.3"
+VERSION = "1.7.4"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -636,10 +636,14 @@ def load_progress():
         return {}
 
 
-def save_progress(rnd, done):
+def save_progress(rnd, done, doing=""):
+    """done: 마지막으로 끝난 단계, doing: 지금 하고 있는 단계. 기록 내역도 progress_log.txt 에 한 줄씩."""
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     try:
         with open(PROGRESS_FILE, "w", encoding="utf-8") as fp:
-            json.dump({"round": rnd, "done": done}, fp)
+            json.dump({"round": rnd, "done": done, "doing": doing, "time": now}, fp)
+        with open("progress_log.txt", "a", encoding="utf-8") as fp:
+            fp.write(f"{now} {rnd}회차 끝남={done or '-'} 진행중={doing or '-'}\n")
     except Exception:
         pass
 
@@ -921,13 +925,16 @@ PHASE_FUNCS = {"team": phase_team, "tutorial": phase_tutorial, "tickets": phase_
 
 def one_round(rnd, start=0):
     """start 번째 단계부터 진행. 성공이면 True."""
+    prev = PHASES[start - 1] if start > 0 else ""
     for name in PHASES[start:]:
+        save_progress(rnd, prev, doing=name)
         r = PHASE_FUNCS[name](rnd)
         if name == "judged" and r:
             return True
-        save_progress(rnd, name)
+        prev = name
+    save_progress(rnd, "judged", doing="reset")
     phase_reset(rnd)
-    save_progress(rnd + 1, "")
+    save_progress(rnd + 1, "", doing="team")
     return False
 
 
@@ -978,13 +985,16 @@ def resume_point():
         return len(PHASES), rnd                                  # 초기화 이어서
     if on(img, ["tut_skip", "skip_confirm"]):
         return PHASES.index("tutorial"), rnd
-    if done in PHASES:
+    if prog.get("doing") == "reset":
+        return len(PHASES), rnd                                  # 초기화하던 중이었으면 초기화부터
+    if done in PHASES and done != "judged":
         return PHASES.index(done) + 1, rnd
-    if prog and done == "" and on(img, ["home", "club"]):
-        # 매크로가 만든 계정인데 팀 선택 직후~튜토리얼 사이에 튕긴 경우 → 튜토리얼 단계부터
-        return PHASES.index("tutorial"), rnd
-    raise StepError("어느 단계였는지 기록이 없어서 멈췄어요. 팀 선택 화면에서 시작해 주세요. "
-                    "(본계정 보호를 위해, 매크로가 만든 기록이 없는 계정의 홈 화면에서는 시작하지 않아요)")
+    # 기록이 없거나 애매하면: 홈에서 처음 루트 그대로 (티켓 → 스카우트 → 라인업 → 조합).
+    # 이미 끝난 일은 각 단계가 알아서 건너뜀 (받은 티켓, 쓴 티켓, 이미 뺀 나성범).
+    if not on(img, ["home", "club"]):
+        go_home()
+    print(f"[{datetime.datetime.now():%H:%M}] 진행 기록이 없어서 홈에서 처음 루트대로 진행해요.")
+    return PHASES.index("tutorial"), rnd
 
 
 # ---------- 튕김 방지: 주기적으로 다시 켜기 ----------
