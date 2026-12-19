@@ -65,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "nasungbum_top": 0.9, "pref_on": 0.95, "pref_o
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
