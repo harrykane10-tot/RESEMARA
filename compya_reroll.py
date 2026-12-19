@@ -65,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "nasungbum_top": 0.9, "pref_on": 0.95, "pref_o
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "2.0.4"
+VERSION = "2.0.5"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -308,22 +308,64 @@ _sound_q = None
 
 
 def _sound_worker():
-    """노래 재생 전용 스레드 (윈도우 MCI: mp3/wav/m4a 다 됨, 추가 설치 필요 없음)"""
+    """노래 재생 전용 스레드. 1) 윈도우 MCI  2) 안 되면 윈도우 미디어 플레이어(PowerShell)  3) wav 는 winsound"""
     import ctypes
+    try:
+        ctypes.windll.ole32.CoInitialize(None)      # mp3 재생(DirectShow)은 스레드마다 이게 필요
+    except Exception:
+        pass
     mci = ctypes.windll.winmm.mciSendStringW
-    opened = False
+    err_buf = ctypes.create_unicode_buffer(256)
+    opened, proc = False, None
     while True:
         cmd, arg = _sound_q.get()
         if opened:
             mci("stop compya_snd", None, 0, None)
             mci("close compya_snd", None, 0, None)
             opened = False
-        if cmd == "play":
-            if mci(f'open "{arg}" type mpegvideo alias compya_snd', None, 0, None) == 0:
-                mci("play compya_snd", None, 0, None)
-                opened = True
-            else:
-                print(f"노래 파일을 못 틀었어요: {arg}")
+        if proc and proc.poll() is None:
+            proc.kill()
+        proc = None
+        try:
+            import winsound
+            winsound.PlaySound(None, 0)
+        except Exception:
+            pass
+        if cmd != "play":
+            continue
+        code = 0
+        for typ in (" type mpegvideo", ""):
+            code = mci(f'open "{arg}"{typ} alias compya_snd', None, 0, None)
+            if code == 0:
+                break
+        if code == 0 and mci("play compya_snd", None, 0, None) == 0:
+            opened = True
+            continue
+        if code == 0:
+            mci("close compya_snd", None, 0, None)
+        ctypes.windll.winmm.mciGetErrorStringW(code, err_buf, 256)
+        dbg(f"  MCI 재생 실패 ({code}): {err_buf.value}")
+        # 2) 윈도우 미디어 플레이어로
+        uri = "file:///" + arg.replace("\\", "/").replace("'", "''")
+        ps = ("Add-Type -AssemblyName PresentationCore; $p = New-Object System.Windows.Media.MediaPlayer; "
+              f"$p.Open([uri]'{uri}'); $p.Volume = 1; $p.Play(); Start-Sleep -Seconds 1; "
+              "$t = 0; while (-not $p.NaturalDuration.HasTimeSpan -and $t -lt 50) { Start-Sleep -Milliseconds 100; $t++ }; "
+              "if ($p.NaturalDuration.HasTimeSpan) { Start-Sleep -Seconds ([math]::Ceiling($p.NaturalDuration.TimeSpan.TotalSeconds)) } "
+              "else { Start-Sleep -Seconds 60 }")
+        try:
+            proc = subprocess.Popen(["powershell", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", ps],
+                                    creationflags=0x08000000)
+            continue
+        except Exception as e:
+            dbg(f"  PowerShell 재생 실패: {e!r}")
+        # 3) wav 면 winsound
+        try:
+            import winsound
+            winsound.PlaySound(arg, winsound.SND_FILENAME | winsound.SND_ASYNC)
+            continue
+        except Exception:
+            pass
+        print(f"노래 파일을 못 틀었어요 ({err_buf.value}): {arg}")
 
 
 def _send_sound(cmd, arg=None):
