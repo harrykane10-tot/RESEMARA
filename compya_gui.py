@@ -612,6 +612,9 @@ class App:
             print("설정 오류:", e)
             return
 
+        token = object()
+        self.task_token = token
+
         def worker():
             self.busy = True
             self.running = running
@@ -622,8 +625,18 @@ class App:
             except Exception as e:
                 print("오류:", repr(e))
             finally:
-                self.busy = self.running = False
+                if self.task_token is token:      # 강제로 다시 시작한 뒤 예전 작업이 끝난 거면 무시
+                    self.busy = self.running = False
         threading.Thread(target=worker, daemon=True).start()
+
+    def hard_restart(self):
+        """매크로가 완전히 굳어서 스스로 못 빠져나올 때: 주인님이 '중지 → 리세 시작' 하던 걸 대신"""
+        print(f"[{time.strftime('%H:%M')}] 🔧 너무 오래 그대로라서 '중지 → 리세 시작'을 대신 눌렀어요.")
+        core._gen += 1                 # 굳어 있던 작업은 풀리는 대로 조용히 끝남
+        core.kill_shell()
+        core.mark_progress()
+        self.busy = self.running = False
+        self.task(core.run, running=True)
 
     def shot(self):
         self.save_quiet()
@@ -700,6 +713,9 @@ class App:
         return "hit" if m.group(2) else None
 
     def tick(self):
+        if (getattr(self, "running", False) and not core.STOP.is_set()
+                and core.idle_seconds() > core.STALL_LIMIT + 180):
+            self.hard_restart()
         if getattr(self, "running", False) and self.started:
             self.stat["elapsed"].configure(text=time.strftime("%H:%M:%S", time.gmtime(time.time() - self.started)))
             self.state_pill.configure(text="● 리세 중", fg=GOOD)

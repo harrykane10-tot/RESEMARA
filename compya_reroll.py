@@ -65,9 +65,35 @@ THRESHOLDS = {"impact_995": 0.97, "nasungbum_top": 0.9, "pref_on": 0.95, "pref_o
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "2.0.6"
+VERSION = "2.1.0"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
+# 멈춤 감시: 화면이 넘어가는 진행이 STALL_LIMIT 초 동안 하나도 없으면 막힌 걸로 보고 수습
+STALL_LIMIT = 300
+_last_progress = time.time()
+_watch = False
+_gen = 0                       # 창에서 '강제로 다시 시작'하면 올라감 → 예전 작업은 알아서 끝남
+_tl = threading.local()
+
+
+def mark_progress(extra=0.0):
+    global _last_progress
+    _last_progress = max(_last_progress, time.time() + extra)
+
+
+def idle_seconds():
+    return time.time() - _last_progress
+
+
+def kill_shell():
+    """터치용으로 열어 둔 adb 셸 닫기 (막혀 있던 터치도 풀림)"""
+    global _shell
+    try:
+        if _shell is not None:
+            _shell.kill()
+    except Exception:
+        pass
+    _shell = None
 
 # ---------- 자동 속도 조절 ----------
 # 깔끔한 판이 이어지면 대기 시간을 조금씩 줄이고, 다시 누르기/엉뚱한 선수 선택/멈춤이 생기면 바로 늘린다.
@@ -439,6 +465,11 @@ def alert():          # 예전 이름 (호환용)
 def check_stop():
     if STOP.is_set():
         raise KeyboardInterrupt
+    if getattr(_tl, "gen", _gen) != _gen:          # 창에서 새로 다시 시작함 → 이 작업은 조용히 끝
+        raise KeyboardInterrupt
+    if _watch and idle_seconds() > STALL_LIMIT:
+        mark_progress()
+        raise StepError(f"{STALL_LIMIT // 60}분 동안 화면이 안 넘어가서 멈춘 걸로 보고 수습할게요.")
 
 
 def handle_interrupts(img):
@@ -518,6 +549,7 @@ def step(label, target, expect=None, src=None, gone=None, timeout=30, every=3.5,
             _timing[label] = _timing.get(label, 0) + time.time() - t0
             if src is not None and taps > 1:
                 _stats["retaps"] += 1
+            mark_progress()
             return img
         if (not once or last == 0) and time.time() - last >= every and (src is None or on(img, src)):
             if isinstance(target, str):
@@ -548,6 +580,7 @@ def wait_for(label, names, timeout=30):
         if handle_interrupts(img):
             continue
         if on(img, names):
+            mark_progress()
             return img
         nap(0.2)
     save(img, RUN_DIR, datetime.datetime.now().strftime("stuck_%H%M%S.png"))
@@ -801,6 +834,7 @@ def load_progress():
 
 def save_progress(rnd, done, doing=""):
     """done: 마지막으로 끝난 단계, doing: 지금 하고 있는 단계. 기록 내역도 progress_log.txt 에 한 줄씩."""
+    mark_progress()
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     try:
         with open(PROGRESS_FILE, "w", encoding="utf-8") as fp:
@@ -1199,6 +1233,8 @@ def wait_game_ready():
 
 def restart_game():
     """게임만 껐다 켜기 (10~30초)"""
+    kill_shell()
+    mark_progress(240)                              # 로딩(최대 4분) 기다리는 동안은 감시 쉬기
     dbg("  튕김 방지: 게임을 껐다 켤게요")
     if PACKAGE:
         adb("shell", "am", "force-stop", PACKAGE)
@@ -1212,6 +1248,8 @@ def restart_game():
 def restart_ld():
     """LD플레이어 자체를 껐다 켜기 (1분 안팎). ldconsole 이 없으면 게임만 다시 켬."""
     global _shell
+    kill_shell()
+    mark_progress(480)                              # 부팅 + 로딩
     idx = ld_index()
     ldc = os.path.join(os.path.dirname(ADB), "ldconsole.exe")
     if idx is None or not os.path.exists(ldc):
@@ -1252,6 +1290,8 @@ def launch_game():
 
 def relaunch_game():
     """게임이 튕겼을 때 다시 켜고 로딩이 끝날 때까지 기다리기"""
+    kill_shell()
+    mark_progress(240)
     global _combined
     if _combined:
         # 조합 결과를 보기 전에 튕김 (아주 드묾). 밤새 돌리려고 멈추지 않고, 사진만 남기고 계속.
@@ -1294,6 +1334,11 @@ def run():
         one = f"{name}.json"
         if os.path.exists(per) and (not os.path.exists(one) or os.path.getmtime(per) > os.path.getmtime(one)):
             shutil.copy(per, one)
+    global _watch
+    _tl.gen = _gen
+    kill_shell()
+    mark_progress()
+    _watch = True
     load_tuning()
     dbg(f"버전 {VERSION} / 자동 속도 조절 {'켜짐' if AUTO_TUNE else '꺼짐'} ({tuning_text()})")
     STOP.clear()
@@ -1393,6 +1438,7 @@ def run():
                     pass
                 if fix_count % 6 == 0:
                     print(f"[{datetime.datetime.now():%H:%M}] 계속 막혀서 1분 쉬었다가 할게요.")
+                    mark_progress(70)
                     for _ in range(60):
                         check_stop()
                         time.sleep(1)
@@ -1427,10 +1473,14 @@ def run():
         play_error()
         print(f"\n멈췄어요: {e}\n그때 화면은 {RUN_DIR} 폴더에 저장했어요.")
     except KeyboardInterrupt:
-        print("\n중지했어요. 다시 '리세 시작'을 누르면 멈춘 단계부터 이어서 해요.")
+        if getattr(_tl, "gen", _gen) == _gen:      # 창이 새로 다시 시작한 경우엔 조용히 끝
+            print("\n중지했어요. 다시 '리세 시작'을 누르면 멈춘 단계부터 이어서 해요.")
     except Exception as e:
         play_error()
         print(f"\n예상 못 한 오류로 멈췄어요: {e!r}")
+    finally:
+        if getattr(_tl, "gen", _gen) == _gen:
+            _watch = False
 
 
 PHASE_NAMES_KO = {"team": "팀 선택", "tutorial": "튜토리얼", "tickets": "티켓 받기", "scout": "스카우트",
