@@ -65,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "nasungbum_top": 0.9, "pref_on": 0.95, "pref_o
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "2.0.3"
+VERSION = "2.0.4"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -303,6 +303,7 @@ def save(img, folder, name):
 
 
 SUCCESS_SOUND = ""        # 성공했을 때 틀 노래 파일 (mp3/wav). 비우면 폴더의 success.mp3, 그것도 없으면 짧은 멜로디
+ERROR_SOUND = ""          # 오류로 멈췄을 때 틀 파일. 비우면 폴더의 error.mp3, 그것도 없으면 경고음
 _sound_q = None
 
 
@@ -337,6 +338,14 @@ def _send_sound(cmd, arg=None):
     return True
 
 
+def sound_path(kind):
+    names = (SUCCESS_SOUND, "success.mp3", "success.wav") if kind == "success" else (ERROR_SOUND, "error.mp3", "error.wav")
+    for p in names:
+        if p and os.path.isfile(p):
+            return os.path.abspath(p)
+    return ""
+
+
 def success_sound_path():
     for p in (SUCCESS_SOUND, "success.mp3", "success.wav"):
         if p and os.path.isfile(p):
@@ -366,7 +375,10 @@ def play_success():
 
 
 def play_error():
-    """오류로 멈춤: 낮게 '뚜— 뚜—' 경고음"""
+    """오류로 멈춤: 고른 파일 (없으면 낮게 '뚜— 뚜—' 경고음)"""
+    path = sound_path("error")
+    if path and _send_sound("play", path):
+        return
     try:
         import winsound
         for _ in range(3):

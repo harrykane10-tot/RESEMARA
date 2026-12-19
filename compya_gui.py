@@ -34,6 +34,7 @@ DEFAULTS = {
     "restart_game_every": 4,
     "restart_ld_every": 12,
     "success_sound": "",
+    "error_sound": "",
 }
 
 
@@ -459,6 +460,13 @@ class App:
         ttk.Button(snd, text="찾기", command=self.browse_sound).grid(row=0, column=2, **pad)
         ttk.Button(snd, text="미리 듣기", command=self.preview_sound).grid(row=0, column=3, **pad)
         ttk.Button(snd, text="끄기", command=core.stop_sound).grid(row=0, column=4, **pad)
+        self.esound = tk.StringVar(value=self.cfg["error_sound"])
+        lab(snd, "오류 소리").grid(row=1, column=0, sticky="w", **pad)
+        ttk.Entry(snd, textvariable=self.esound).grid(row=1, column=1, sticky="ew", **pad)
+        ttk.Button(snd, text="찾기", command=lambda: self.browse_sound(self.esound)).grid(row=1, column=2, **pad)
+        ttk.Button(snd, text="미리 듣기",
+                   command=lambda: self.preview_sound(core.play_error)).grid(row=1, column=3, **pad)
+        ttk.Button(snd, text="끄기", command=core.stop_sound).grid(row=1, column=4, **pad)
 
         o = tk.Frame(m, bg=CARD)
         o.pack(fill="x", padx=8, pady=(2, 8))
@@ -488,6 +496,7 @@ class App:
         core.RESTART_GAME_EVERY = max(0, int(float(self.rg_every.get() or 0)))
         core.RESTART_LD_EVERY = max(0, int(float(self.rl_every.get() or 0)))
         core.SUCCESS_SOUND = self.sound.get().strip()
+        core.ERROR_SOUND = self.esound.get().strip()
         with open(CONFIG, "w", encoding="utf-8") as fp:
             json.dump({
                 "adb": core.ADB, "device": core.DEVICE, "package": core.PACKAGE,
@@ -499,6 +508,7 @@ class App:
                 "restart_game_every": core.RESTART_GAME_EVERY,
                 "restart_ld_every": core.RESTART_LD_EVERY,
                 "success_sound": core.SUCCESS_SOUND,
+                "error_sound": core.ERROR_SOUND,
             }, fp, ensure_ascii=False, indent=2)
 
     def save_quiet(self):
@@ -644,17 +654,18 @@ class App:
             self.root.after(0, lambda: self.package.set(pk[0]))
         print("컴투스 게임:", ", ".join(pk))
 
-    def browse_sound(self):
-        p = filedialog.askopenfilename(title="성공했을 때 틀 노래 고르기",
+    def browse_sound(self, var=None):
+        var = var or self.sound
+        p = filedialog.askopenfilename(title="틀 노래 파일 고르기",
                                        filetypes=[("노래 파일", "*.mp3 *.wav *.m4a *.wma"), ("모든 파일", "*.*")])
         if p:
-            self.sound.set(os.path.normpath(p))
+            var.set(os.path.normpath(p))
             self.save_quiet()
-            print("성공 노래로 정했어요:", os.path.basename(p))
+            print("소리 파일로 정했어요:", os.path.basename(p))
 
-    def preview_sound(self):
+    def preview_sound(self, fn=None):
         self.save_quiet()
-        threading.Thread(target=core.play_success, daemon=True).start()
+        threading.Thread(target=fn or core.play_success, daemon=True).start()
 
     def stop(self):
         core.stop_sound()

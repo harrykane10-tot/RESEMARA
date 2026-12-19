@@ -14,3 +14,5 @@ stop_*.flag
 progress_log.txt
 success.mp3
 success.wav
+error.mp3
+error.wav
