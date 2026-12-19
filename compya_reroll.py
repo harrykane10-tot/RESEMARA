@@ -65,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "pref_on": 0.95, "pref_off": 0.95, "overlay_na
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "1.7.1"
+VERSION = "1.7.2"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -948,7 +948,11 @@ def resume_point():
         return PHASES.index("tutorial"), rnd
     if done in PHASES:
         return PHASES.index(done) + 1, rnd
-    raise StepError("어느 단계였는지 기록이 없어서 멈췄어요. 팀 선택 화면이나 홈 화면에서 다시 시작해 주세요.")
+    if prog and done == "" and on(img, ["home", "club"]):
+        # 매크로가 만든 계정인데 팀 선택 직후~튜토리얼 사이에 튕긴 경우 → 튜토리얼 단계부터
+        return PHASES.index("tutorial"), rnd
+    raise StepError("어느 단계였는지 기록이 없어서 멈췄어요. 팀 선택 화면에서 시작해 주세요. "
+                    "(본계정 보호를 위해, 매크로가 만든 기록이 없는 계정의 홈 화면에서는 시작하지 않아요)")
 
 
 # ---------- 튕김 방지: 주기적으로 다시 켜기 ----------
