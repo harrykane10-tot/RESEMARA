@@ -65,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "nasungbum_top": 0.9, "pref_on": 0.95, "pref_o
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -536,7 +536,7 @@ def card_grade(img):
     return "임팩트" if lime > 0.08 else "시그니처"
 
 
-IMPACT_SEASONS = ["가을사나이", "여름사나이", "얼리스타터", "슬로우스타터", "비FA계약"]
+IMPACT_SEASONS = ["가을사나이", "여름사나이", "얼리스타터", "슬로우스타터", "비FA계약", "빅게임헌터"]
 KNOWN_CLASSES = IMPACT_SEASONS + ["베테랑", "안경 에이스", "FA선수", "라이징스타", "원투펀치", "프랜차이즈"]
 
 
