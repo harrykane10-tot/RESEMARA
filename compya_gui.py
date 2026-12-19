@@ -33,6 +33,7 @@ DEFAULTS = {
     "verbose": False,
     "restart_game_every": 4,
     "restart_ld_every": 12,
+    "success_sound": "",
 }
 
 
@@ -449,6 +450,16 @@ class App:
         ttk.Entry(u, textvariable=self.repo).grid(row=0, column=1, sticky="ew", **pad)
         ttk.Button(u, text="업데이트", command=self.update_clicked).grid(row=0, column=2, **pad)
 
+        snd = tk.Frame(m, bg=CARD)
+        snd.pack(fill="x", padx=8, pady=2)
+        snd.columnconfigure(1, weight=1)
+        self.sound = tk.StringVar(value=self.cfg["success_sound"])
+        lab(snd, "성공 노래").grid(row=0, column=0, sticky="w", **pad)
+        ttk.Entry(snd, textvariable=self.sound).grid(row=0, column=1, sticky="ew", **pad)
+        ttk.Button(snd, text="찾기", command=self.browse_sound).grid(row=0, column=2, **pad)
+        ttk.Button(snd, text="미리 듣기", command=self.preview_sound).grid(row=0, column=3, **pad)
+        ttk.Button(snd, text="끄기", command=core.stop_sound).grid(row=0, column=4, **pad)
+
         o = tk.Frame(m, bg=CARD)
         o.pack(fill="x", padx=8, pady=(2, 8))
         self.verbose = tk.BooleanVar(value=self.cfg["verbose"])
@@ -476,6 +487,7 @@ class App:
         core.VERBOSE = bool(self.verbose.get())
         core.RESTART_GAME_EVERY = max(0, int(float(self.rg_every.get() or 0)))
         core.RESTART_LD_EVERY = max(0, int(float(self.rl_every.get() or 0)))
+        core.SUCCESS_SOUND = self.sound.get().strip()
         with open(CONFIG, "w", encoding="utf-8") as fp:
             json.dump({
                 "adb": core.ADB, "device": core.DEVICE, "package": core.PACKAGE,
@@ -486,6 +498,7 @@ class App:
                 "auto_tune": core.AUTO_TUNE, "verbose": core.VERBOSE,
                 "restart_game_every": core.RESTART_GAME_EVERY,
                 "restart_ld_every": core.RESTART_LD_EVERY,
+                "success_sound": core.SUCCESS_SOUND,
             }, fp, ensure_ascii=False, indent=2)
 
     def save_quiet(self):
@@ -631,7 +644,20 @@ class App:
             self.root.after(0, lambda: self.package.set(pk[0]))
         print("컴투스 게임:", ", ".join(pk))
 
+    def browse_sound(self):
+        p = filedialog.askopenfilename(title="성공했을 때 틀 노래 고르기",
+                                       filetypes=[("노래 파일", "*.mp3 *.wav *.m4a *.wma"), ("모든 파일", "*.*")])
+        if p:
+            self.sound.set(os.path.normpath(p))
+            self.save_quiet()
+            print("성공 노래로 정했어요:", os.path.basename(p))
+
+    def preview_sound(self):
+        self.save_quiet()
+        threading.Thread(target=core.play_success, daemon=True).start()
+
     def stop(self):
+        core.stop_sound()
         core.STOP.set()
         print("중지 요청했어요. 지금 하던 동작이 끝나면 멈춰요.")
 
@@ -692,6 +718,7 @@ class App:
         self.root.after(100, self.poll)
 
     def on_close(self):
+        core.stop_sound()
         core.STOP.set()
         self.hotkey.clear()
         self.save_quiet()

@@ -65,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "nasungbum_top": 0.9, "pref_on": 0.95, "pref_o
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "2.0.2"
+VERSION = "2.0.3"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -302,14 +302,83 @@ def save(img, folder, name):
     return path
 
 
-def alert():
+SUCCESS_SOUND = ""        # 성공했을 때 틀 노래 파일 (mp3/wav). 비우면 폴더의 success.mp3, 그것도 없으면 짧은 멜로디
+_sound_q = None
+
+
+def _sound_worker():
+    """노래 재생 전용 스레드 (윈도우 MCI: mp3/wav/m4a 다 됨, 추가 설치 필요 없음)"""
+    import ctypes
+    mci = ctypes.windll.winmm.mciSendStringW
+    opened = False
+    while True:
+        cmd, arg = _sound_q.get()
+        if opened:
+            mci("stop compya_snd", None, 0, None)
+            mci("close compya_snd", None, 0, None)
+            opened = False
+        if cmd == "play":
+            if mci(f'open "{arg}" type mpegvideo alias compya_snd', None, 0, None) == 0:
+                mci("play compya_snd", None, 0, None)
+                opened = True
+            else:
+                print(f"노래 파일을 못 틀었어요: {arg}")
+
+
+def _send_sound(cmd, arg=None):
+    global _sound_q
+    if os.name != "nt":
+        return False
+    if _sound_q is None:
+        import queue as _q
+        _sound_q = _q.Queue()
+        threading.Thread(target=_sound_worker, daemon=True).start()
+    _sound_q.put((cmd, arg))
+    return True
+
+
+def success_sound_path():
+    for p in (SUCCESS_SOUND, "success.mp3", "success.wav"):
+        if p and os.path.isfile(p):
+            return os.path.abspath(p)
+    return ""
+
+
+def stop_sound():
+    if _sound_q is not None:
+        _sound_q.put(("stop", None))
+
+
+def play_success():
+    """성공: 고른 노래 (없으면 밝은 멜로디)"""
+    path = success_sound_path()
+    if path and _send_sound("play", path):
+        print("🎵 성공 노래를 틀었어요. '중지'를 누르면 꺼져요.")
+        return
     try:
         import winsound
-        for _ in range(5):
-            winsound.Beep(1200, 300)
-            time.sleep(0.15)
+        for _ in range(2):
+            for f, d in ((784, 140), (988, 140), (1175, 140), (1568, 380)):
+                winsound.Beep(f, d)
+            time.sleep(0.25)
     except Exception:
         print("\a")
+
+
+def play_error():
+    """오류로 멈춤: 낮게 '뚜— 뚜—' 경고음"""
+    try:
+        import winsound
+        for _ in range(3):
+            winsound.Beep(440, 350)
+            winsound.Beep(330, 600)
+            time.sleep(0.3)
+    except Exception:
+        print("\a")
+
+
+def alert():          # 예전 이름 (호환용)
+    play_success()
 
 
 # ---------- 단계 진행 ----------
@@ -1224,7 +1293,7 @@ def run():
                 mark = "★ " if ok else ""
                 print(f"[{datetime.datetime.now():%H:%M}] {mark}{rnd}회차 | {_last_card or '-'} | {fmt_time(took)} | x{shown_speed():.1f}")
                 if ok:
-                    alert()
+                    play_success()
                     print(f"\n성공! 노리던 카드가 나왔어요. {rnd}회차, 이번 실행 {fmt_time(time.time() - start)}")
                     print("※ 계정 연동(구글/하이브)을 꼭 해 두세요. 게스트 상태로 두면 날아갈 수 있어요.")
                     return
@@ -1297,10 +1366,13 @@ def run():
                 resume = True
     except StepError as e:
         tune_on_trouble("단계가 막혀서 멈췄어요")
-        alert()
+        play_error()
         print(f"\n멈췄어요: {e}\n그때 화면은 {RUN_DIR} 폴더에 저장했어요.")
     except KeyboardInterrupt:
         print("\n중지했어요. 다시 '리세 시작'을 누르면 멈춘 단계부터 이어서 해요.")
+    except Exception as e:
+        play_error()
+        print(f"\n예상 못 한 오류로 멈췄어요: {e!r}")
 
 
 PHASE_NAMES_KO = {"team": "팀 선택", "tutorial": "튜토리얼", "tickets": "티켓 받기", "scout": "스카우트",
