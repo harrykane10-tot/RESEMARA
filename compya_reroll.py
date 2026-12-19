@@ -61,11 +61,11 @@ GRADE_WORDS = {"골글", "골든글러브", "시그", "시그니처", "임팩트
 RESET_KEY = "COM2US PROBASEBALL"
 
 THRESHOLD = 0.92
-THRESHOLDS = {"impact_995": 0.97, "pref_on": 0.95, "pref_off": 0.95, "overlay_nav": 0.95,
+THRESHOLDS = {"impact_995": 0.97, "nasungbum_top": 0.9, "pref_on": 0.95, "pref_off": 0.95, "overlay_nav": 0.95,
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "1.7.4"
+VERSION = "1.7.5"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -871,7 +871,9 @@ def select_materials(rnd):
     """나성범 + 나성범이 아닌 맨 앞 카드 2장 선택. 이미 선택된 건 다시 안 누름(누르면 풀림). 3장 되면 True."""
     for attempt in range(3):
         img = settle()
-        pos = find(img, "nasungbum")
+        # 카드 윗부분(숫자/별/로고)으로 찾기: 선택돼서 노란 체크가 덮여 있어도 찾을 수 있음
+        top = find(img, "nasungbum_top")
+        pos = (top[0], top[1] + 80) if top else find(img, "nasungbum")
         if not pos:
             save(img, RUN_DIR, f"stuck_{rnd:04d}.png")
             raise StepError("조합 목록에서 나성범 카드를 못 찾았어요.")
