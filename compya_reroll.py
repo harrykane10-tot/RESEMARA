@@ -65,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "nasungbum_top": 0.9, "pref_on": 0.95, "pref_o
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "2.0.5"
+VERSION = "2.0.6"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -1303,6 +1303,7 @@ def run():
     fix_count = 0
     resume = True
     rnd = 0
+    cur_rnd, cur_start = None, time.time()   # 회차 시간은 중간에 수습/튕김이 있어도 그 회차 처음부터 잼
     try:
         while MAX_ROUNDS == 0 or done_rounds < MAX_ROUNDS:
             try:
@@ -1320,6 +1321,8 @@ def run():
                         resume = False
                     else:
                         first = 0
+                    if rnd != cur_rnd:
+                        cur_rnd, cur_start = rnd, round_start
                     dbg(f"\n[{datetime.datetime.now():%H:%M:%S}] ===== {rnd}회차 =====")
                     _last_card = ""
                     _combined = False            # 조합 화면(카드 공개 이후)에 들어가면 phase_combine 이 True 로
@@ -1340,7 +1343,8 @@ def run():
                     print(f"[{datetime.datetime.now():%H:%M}] {rnd}회차 | 게임 튕김 → 이어서 진행 | {fmt_time(time.time() - round_start)}")
                     resume = True
                     continue
-                took = time.time() - round_start
+                took = time.time() - cur_start
+                cur_rnd = None
                 done_rounds += 1
                 slow = sorted(_timing.items(), key=lambda kv: -kv[1])[:3]
                 dbg(f"  오래 걸린 단계: " + ", ".join(f"{k} {v:.1f}초" for k, v in slow))

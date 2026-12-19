@@ -157,7 +157,7 @@ class App:
         self.root = root
         self.busy = False
         self.started = None
-        self.rounds, self.times = 0, []
+        self.rounds, self.done = 0, 0
         self.q = queue.Queue()
         self.cmds = queue.Queue()
         sys.stdout = sys.stderr = LogWriter(self.q)
@@ -599,7 +599,7 @@ class App:
         if not self.targets_list:
             print("노리는 카드를 하나 이상 추가해 주세요.")
             return
-        self.started, self.rounds, self.times = time.time(), 0, []
+        self.started, self.rounds, self.done = time.time(), 0, 0
         self.task(core.run, running=True)
 
     def task(self, fn, running=False):
@@ -693,10 +693,10 @@ class App:
         self.rounds = int(m.group(3))
         self.stat["round"].configure(text=f"{self.rounds}회")
         self.stat["last"].configure(text=m.group(4), fg=GOOD if m.group(2) else FG)
-        s = secs(m.group(5))
-        if s:
-            self.times = (self.times + [s])[-30:]
-            self.stat["avg"].configure(text=core.fmt_time(sum(self.times) / len(self.times)))
+        # 판당 평균 = 이번에 시작한 뒤 실제로 흐른 시간 ÷ 끝낸 판 수 (수습·재시작 시간까지 다 포함한 진짜 속도)
+        self.done += 1
+        if self.started and self.done:
+            self.stat["avg"].configure(text=core.fmt_time((time.time() - self.started) / self.done))
         return "hit" if m.group(2) else None
 
     def tick(self):
