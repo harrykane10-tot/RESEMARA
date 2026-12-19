@@ -65,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "nasungbum_top": 0.9, "pref_on": 0.95, "pref_o
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "1.7.5"
+VERSION = "1.8.0"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -162,6 +162,11 @@ _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
 class StepError(Exception):
+    pass
+
+
+class FatalStepError(StepError):
+    """혼자 다시 시도하면 안 되는 멈춤 (성공 계정 보호, 조합 결과를 못 본 경우 등)"""
     pass
 
 
@@ -900,7 +905,7 @@ def select_materials(rnd):
 def phase_judged(rnd):
     img = _final_img if _final_img is not None else capture()
     if not find(img, "final_ok"):
-        raise StepError("조합 결과 화면이 아니라서 판정을 못 했어요. 보관함에서 결과 카드를 직접 확인해 주세요 (초기화 안 했어요).")
+        raise FatalStepError("조합 결과 화면이 아니라서 판정을 못 했어요. 보관함에서 결과 카드를 직접 확인해 주세요 (초기화 안 했어요).")
     hits = judge(img)
     if hits:
         save_progress(rnd, "success")
@@ -975,7 +980,7 @@ def resume_point():
     done = prog.get("done", "")
     img = settle()
     if done == "success" and not find(img, "team_select"):
-        raise StepError("지난번에 노리던 카드가 나온 계정이라 건드리지 않았어요. "
+        raise FatalStepError("지난번에 노리던 카드가 나온 계정이라 건드리지 않았어요. "
                         "새로 돌리려면 게임에서 직접 초기화해서 팀 선택 화면을 띄운 뒤 시작해 주세요.")
     if on(img, TEAM_SCREENS):
         return 0, (rnd + 1 if done == "success" else rnd)
@@ -1083,7 +1088,7 @@ def launch_game():
 def relaunch_game():
     """게임이 튕겼을 때 다시 켜고 로딩이 끝날 때까지 기다리기"""
     if _combined:
-        raise StepError("조합까지 끝난 뒤에 게임이 꺼졌어요. 결과 카드가 보관함에 있을 수 있으니 직접 확인해 주세요 (초기화 안 했어요).")
+        raise FatalStepError("조합까지 끝난 뒤에 게임이 꺼졌어요. 결과 카드가 보관함에 있을 수 있으니 직접 확인해 주세요 (초기화 안 했어요).")
     for attempt in range(3):
         dbg(f"  게임이 꺼졌어요. 다시 켤게요 ({attempt + 1}번째)")
         try:
@@ -1110,7 +1115,7 @@ def run():
     if (img.shape[1], img.shape[0]) != SCREEN:
         sys.exit(f"LD플레이어 해상도가 {img.shape[1]}x{img.shape[0]} 이에요. 900x1600 세로로 맞춰 주세요.")
 
-    global RUN_DIR, _combined, _last_card, _final_img, _clean_streak, _tickets_claimed
+    global RUN_DIR, _combined, _last_card, _final_img, _clean_streak, _tickets_claimed, SPEED
     RUN_DIR = os.path.join("results", datetime.datetime.now().strftime("%Y%m%d_%H%M%S"))
     os.makedirs(RUN_DIR, exist_ok=True)
     dbg("결과 사진 폴더:", RUN_DIR)
@@ -1127,70 +1132,94 @@ def run():
     print(f"리세 시작 (v{VERSION}) / 노리는 카드: {', '.join(TARGETS)}")
     start = time.time()
     done_rounds = 0
+    fix_count = 0
     resume = True
     rnd = 0
     try:
         while MAX_ROUNDS == 0 or done_rounds < MAX_ROUNDS:
-            round_start = time.time()
             try:
-                if resume:
-                    try:
-                        first, rnd = resume_point()
-                    except GameCrashed:
-                        relaunch_game()
-                        continue
-                    if first > 0:
-                        where = PHASE_NAMES_KO.get(PHASES[first] if first < len(PHASES) else "reset", "")
-                        print(f"[{datetime.datetime.now():%H:%M}] {rnd}회차 이어서 시작 ({where}부터)")
-                    resume = False
-                else:
-                    first = 0
-                dbg(f"\n[{datetime.datetime.now():%H:%M:%S}] ===== {rnd}회차 =====")
-                _last_card = ""
-                _combined = False            # 조합 화면(카드 공개 이후)에 들어가면 phase_combine 이 True 로
-                _final_img = None
-                _tickets_claimed = False
-                _timing.clear()
-                _stats.update(retaps=0, wrong_pick=0)
-                if first >= len(PHASES):
-                    phase_reset(rnd)
-                    save_progress(rnd + 1, "")
-                    ok = False
-                else:
-                    ok = one_round(rnd, first)
-            except GameCrashed:
-                # LD플레이어가 튕기는 건 속도 탓이 아니라서 느리게 하지는 않고, 연속 기록만 끊음
-                _clean_streak = 0
-                relaunch_game()
-                print(f"[{datetime.datetime.now():%H:%M}] {rnd}회차 | 게임 튕김 → 이어서 진행 | {fmt_time(time.time() - round_start)}")
+                round_start = time.time()
+                try:
+                    if resume:
+                        try:
+                            first, rnd = resume_point()
+                        except GameCrashed:
+                            relaunch_game()
+                            continue
+                        if first > 0:
+                            where = PHASE_NAMES_KO.get(PHASES[first] if first < len(PHASES) else "reset", "")
+                            print(f"[{datetime.datetime.now():%H:%M}] {rnd}회차 이어서 시작 ({where}부터)")
+                        resume = False
+                    else:
+                        first = 0
+                    dbg(f"\n[{datetime.datetime.now():%H:%M:%S}] ===== {rnd}회차 =====")
+                    _last_card = ""
+                    _combined = False            # 조합 화면(카드 공개 이후)에 들어가면 phase_combine 이 True 로
+                    _final_img = None
+                    _tickets_claimed = False
+                    _timing.clear()
+                    _stats.update(retaps=0, wrong_pick=0)
+                    if first >= len(PHASES):
+                        phase_reset(rnd)
+                        save_progress(rnd + 1, "")
+                        ok = False
+                    else:
+                        ok = one_round(rnd, first)
+                except GameCrashed:
+                    # LD플레이어가 튕기는 건 속도 탓이 아니라서 느리게 하지는 않고, 연속 기록만 끊음
+                    _clean_streak = 0
+                    relaunch_game()
+                    print(f"[{datetime.datetime.now():%H:%M}] {rnd}회차 | 게임 튕김 → 이어서 진행 | {fmt_time(time.time() - round_start)}")
+                    resume = True
+                    continue
+                took = time.time() - round_start
+                done_rounds += 1
+                slow = sorted(_timing.items(), key=lambda kv: -kv[1])[:3]
+                dbg(f"  오래 걸린 단계: " + ", ".join(f"{k} {v:.1f}초" for k, v in slow))
+                mark = "★ " if ok else ""
+                print(f"[{datetime.datetime.now():%H:%M}] {mark}{rnd}회차 | {_last_card or '-'} | {fmt_time(took)} | x{1 / SPEED:.1f}")
+                if ok:
+                    alert()
+                    print(f"\n성공! 노리던 카드가 나왔어요. {rnd}회차, 이번 실행 {fmt_time(time.time() - start)}")
+                    print("※ 계정 연동(구글/하이브)을 꼭 해 두세요. 게스트 상태로 두면 날아갈 수 있어요.")
+                    return
+                dbg(f"  {rnd}회차 실패, 초기화 완료")
+                tune_after_round()
+                # 튕김 방지: 판 사이(초기화 직후)에 주기적으로 다시 켜기
+                try:
+                    if RESTART_LD_EVERY and done_rounds % RESTART_LD_EVERY == 0:
+                        t0 = time.time()
+                        restart_ld()
+                        print(f"[{datetime.datetime.now():%H:%M}] 튕김 방지: LD플레이어 다시 켬 ({fmt_time(time.time() - t0)})")
+                    elif RESTART_GAME_EVERY and done_rounds % RESTART_GAME_EVERY == 0:
+                        t0 = time.time()
+                        restart_game()
+                        print(f"[{datetime.datetime.now():%H:%M}] 튕김 방지: 게임 다시 켬 ({fmt_time(time.time() - t0)})")
+                except GameCrashed:
+                    relaunch_game()
+                rnd += 1
+                fix_count = 0                   # 한 판 끝까지 갔으면 혼자 수습한 횟수 초기화
+            except FatalStepError:
+                raise
+            except StepError as e:
+                # 사람이 '리세 시작'을 다시 눌러 주는 것처럼: 잠깐 쉬고, 화면과 기록을 보고 이어서
+                fix_count += 1
+                if fix_count > 4:
+                    raise StepError(f"{e} (혼자 4번 다시 시도해도 안 됐어요)")
+                if AUTO_TUNE:                   # 막혔으면 살짝만 느리게 (10%)
+                    _clean_streak = 0
+                    SPEED = min(SPEED_MAX, SPEED * 1.1)
+                    save_tuning()
+                print(f"[{datetime.datetime.now():%H:%M}] 막혀서 스스로 다시 시도해요 ({fix_count}/4): {e}")
+                time.sleep(3)
+                try:
+                    if fix_count >= 3:                  # 그래도 안 되면 게임을 껐다 켜고 이어서
+                        restart_game()
+                except GameCrashed:
+                    relaunch_game()
+                except StepError:
+                    pass
                 resume = True
-                continue
-            took = time.time() - round_start
-            done_rounds += 1
-            slow = sorted(_timing.items(), key=lambda kv: -kv[1])[:3]
-            dbg(f"  오래 걸린 단계: " + ", ".join(f"{k} {v:.1f}초" for k, v in slow))
-            mark = "★ " if ok else ""
-            print(f"[{datetime.datetime.now():%H:%M}] {mark}{rnd}회차 | {_last_card or '-'} | {fmt_time(took)} | x{1 / SPEED:.1f}")
-            if ok:
-                alert()
-                print(f"\n성공! 노리던 카드가 나왔어요. {rnd}회차, 이번 실행 {fmt_time(time.time() - start)}")
-                print("※ 계정 연동(구글/하이브)을 꼭 해 두세요. 게스트 상태로 두면 날아갈 수 있어요.")
-                return
-            dbg(f"  {rnd}회차 실패, 초기화 완료")
-            tune_after_round()
-            # 튕김 방지: 판 사이(초기화 직후)에 주기적으로 다시 켜기
-            try:
-                if RESTART_LD_EVERY and done_rounds % RESTART_LD_EVERY == 0:
-                    t0 = time.time()
-                    restart_ld()
-                    print(f"[{datetime.datetime.now():%H:%M}] 튕김 방지: LD플레이어 다시 켬 ({fmt_time(time.time() - t0)})")
-                elif RESTART_GAME_EVERY and done_rounds % RESTART_GAME_EVERY == 0:
-                    t0 = time.time()
-                    restart_game()
-                    print(f"[{datetime.datetime.now():%H:%M}] 튕김 방지: 게임 다시 켬 ({fmt_time(time.time() - t0)})")
-            except GameCrashed:
-                relaunch_game()
-            rnd += 1
     except StepError as e:
         tune_on_trouble("단계가 막혀서 멈췄어요")
         alert()
