@@ -65,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "pref_on": 0.95, "pref_off": 0.95, "overlay_na
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "1.7.0"
+VERSION = "1.7.1"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -723,7 +723,11 @@ def phase_tutorial(rnd):
         step("스킵 확인", (594, 1005), "home", src="skip_confirm", gone="skip_confirm", timeout=40, every=1.2)
 
 
+_tickets_claimed = False   # 이번 판에서 티켓 보상을 받았는지 (받았으면 스카우트를 절대 건너뛰면 안 됨)
+
+
 def phase_tickets(rnd):
+    global _tickets_claimed
     go_home()
     step("구단 관리", (810, 1555), "club", src="home")
     step("도감 들어가기", (450, 535), "dex", src="club")
@@ -736,14 +740,27 @@ def phase_tickets(rnd):
     else:
         step("업적 받기", "ach_claim", "reward_popup", src="ach_claim")
         step("보상 확인", (450, 1003), None, src="reward_popup", gone="reward_popup")
+        _tickets_claimed = True
     go_home()
 
 
-def phase_scout(rnd):
+def open_general_scout():
+    """홈 → 스카우트 → 일반 스카우트. 티켓 숫자가 늦게 뜨는 경우가 있어서 최대 6초 기다림. 티켓 있으면 True."""
     go_home()
     step("스카우트", (230, 1285), ["scout_pickup", "gen_scout"], src="home")
-    img = step("일반 스카우트 탭", (750, 200), "gen_scout", src="scout_pickup")
-    if not find(img, "gen_buy_ticket"):
+    step("일반 스카우트 탭", (750, 200), "gen_scout", src="scout_pickup")
+    return wait_any(["gen_buy_ticket"], 6) is not None
+
+
+def phase_scout(rnd, force=False):
+    has_ticket = open_general_scout()
+    if not has_ticket and (force or _tickets_claimed):
+        # 티켓을 받았는데 안 보이면 한 번 나갔다 다시 들어와 보기
+        dbg("  티켓을 받았는데 안 보여요. 스카우트 화면을 다시 열어 볼게요.")
+        has_ticket = open_general_scout()
+        if not has_ticket:
+            raise StepError("티켓을 받았는데 일반 스카우트에 티켓이 안 보여요.")
+    if not has_ticket:
         dbg("  일반 스카우트 티켓이 없어요 (이미 쓴 듯). 다음으로 넘어갈게요.")
         go_home()
         return
@@ -798,18 +815,31 @@ def phase_combine(rnd):
         if find(img, "pref_on"):
             img = step("선호 구단 제외 끄기", (248, 934), "pref_off", src="pref_on")
         nap(0.6)
-        settle()
-        tap(92, 1095)
-        nap(0.5)
-        tap(271, 1095)
-        nap(0.5)
-        img = capture()
+        img = settle()
         pos = find(img, "nasungbum")
         if not pos:
             save(img, RUN_DIR, f"stuck_{rnd:04d}.png")
             raise StepError("조합 목록에서 나성범 카드를 못 찾았어요.")
+        # 나성범 먼저, 그다음 나성범이 아닌 맨 앞 카드 2장 (등급 낮은 순)
         tap(*pos)
-        nap(1.0)
+        nap(0.5)
+        slots = [(x, y) for y in (1095, 1350) for x in (92, 271, 450, 629, 808)]
+        others = [p for p in slots if not (abs(p[0] - pos[0]) < 70 and abs(p[1] - pos[1]) < 130)][:2]
+        for p in others:
+            tap(*p)
+            nap(0.5)
+        nap(0.5)
+        if find(capture(), "slot3_empty"):
+            # 재료가 3장이 안 됨 = 스카우트가 안 된 것. 지금 스카우트하고 다시 조합 화면으로.
+            if getattr(phase_combine, "_retry", False):
+                raise StepError("조합 재료가 3장이 안 돼요 (스카우트 카드가 없어요).")
+            print("  조합 재료가 모자라서 스카우트부터 하고 올게요.")
+            phase_combine._retry = True
+            try:
+                phase_scout(rnd, force=True)
+                return phase_combine(rnd)
+            finally:
+                phase_combine._retry = False
         step("보호 아이템", (735, 737), "protect_popup", src="combine_screen")
         step("임팩트 보호권", [(450, 540), (450, 1215)], "impact_995",
              src="protect_popup", gone="protect_popup")
@@ -1032,7 +1062,7 @@ def run():
     if (img.shape[1], img.shape[0]) != SCREEN:
         sys.exit(f"LD플레이어 해상도가 {img.shape[1]}x{img.shape[0]} 이에요. 900x1600 세로로 맞춰 주세요.")
 
-    global RUN_DIR, _combined, _last_card, _final_img, _clean_streak
+    global RUN_DIR, _combined, _last_card, _final_img, _clean_streak, _tickets_claimed
     RUN_DIR = os.path.join("results", datetime.datetime.now().strftime("%Y%m%d_%H%M%S"))
     os.makedirs(RUN_DIR, exist_ok=True)
     dbg("결과 사진 폴더:", RUN_DIR)
@@ -1071,6 +1101,7 @@ def run():
                 _last_card = ""
                 _combined = False            # 조합 화면(카드 공개 이후)에 들어가면 phase_combine 이 True 로
                 _final_img = None
+                _tickets_claimed = False
                 _timing.clear()
                 _stats.update(retaps=0, wrong_pick=0)
                 if first >= len(PHASES):
