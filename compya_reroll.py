@@ -65,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "pref_on": 0.95, "pref_off": 0.95, "overlay_na
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "1.7.2"
+VERSION = "1.7.3"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -756,9 +756,9 @@ def phase_scout(rnd, force=False):
     has_ticket = open_general_scout()
     if not has_ticket and (force or _tickets_claimed):
         # 티켓을 받았는데 안 보이면 한 번 나갔다 다시 들어와 보기
-        dbg("  티켓을 받았는데 안 보여요. 스카우트 화면을 다시 열어 볼게요.")
+        dbg("  티켓이 안 보여요. 스카우트 화면을 다시 열어 볼게요.")
         has_ticket = open_general_scout()
-        if not has_ticket:
+        if not has_ticket and not force:
             raise StepError("티켓을 받았는데 일반 스카우트에 티켓이 안 보여요.")
     if not has_ticket:
         dbg("  일반 스카우트 티켓이 없어요 (이미 쓴 듯). 다음으로 넘어갈게요.")
@@ -815,31 +815,20 @@ def phase_combine(rnd):
         if find(img, "pref_on"):
             img = step("선호 구단 제외 끄기", (248, 934), "pref_off", src="pref_on")
         nap(0.6)
-        img = settle()
-        pos = find(img, "nasungbum")
-        if not pos:
-            save(img, RUN_DIR, f"stuck_{rnd:04d}.png")
-            raise StepError("조합 목록에서 나성범 카드를 못 찾았어요.")
-        # 나성범 먼저, 그다음 나성범이 아닌 맨 앞 카드 2장 (등급 낮은 순)
-        tap(*pos)
-        nap(0.5)
-        slots = [(x, y) for y in (1095, 1350) for x in (92, 271, 450, 629, 808)]
-        others = [p for p in slots if not (abs(p[0] - pos[0]) < 70 and abs(p[1] - pos[1]) < 130)][:2]
-        for p in others:
-            tap(*p)
-            nap(0.5)
-        nap(0.5)
-        if find(capture(), "slot3_empty"):
-            # 재료가 3장이 안 됨 = 스카우트가 안 된 것. 지금 스카우트하고 다시 조합 화면으로.
-            if getattr(phase_combine, "_retry", False):
-                raise StepError("조합 재료가 3장이 안 돼요 (스카우트 카드가 없어요).")
-            print("  조합 재료가 모자라서 스카우트부터 하고 올게요.")
-            phase_combine._retry = True
-            try:
-                phase_scout(rnd, force=True)
-                return phase_combine(rnd)
-            finally:
-                phase_combine._retry = False
+        if not select_materials(rnd):
+            # 재료가 3장이 안 됨 → 스카우트가 덜 됐을 수 있으니 남은 티켓 쓰고 와서 다시
+            print("  조합 재료가 모자라서 스카우트를 확인하고 올게요.")
+            phase_scout(rnd, force=True)
+            go_home()
+            step("구단 관리", (810, 1555), "club", src="home")
+            step("조합", (740, 1250), "combine_screen", src="club", gone="club")
+            img = settle()
+            if find(img, "pref_on"):
+                step("선호 구단 제외 끄기", (248, 934), "pref_off", src="pref_on")
+            nap(0.6)
+            if not select_materials(rnd):
+                save(capture(), RUN_DIR, f"stuck_{rnd:04d}.png")
+                raise StepError("조합 재료를 3장 못 골랐어요 (보관함 카드가 부족해요).")
         step("보호 아이템", (735, 737), "protect_popup", src="combine_screen")
         step("임팩트 보호권", [(450, 540), (450, 1215)], "impact_995",
              src="protect_popup", gone="protect_popup")
@@ -857,6 +846,49 @@ def phase_combine(rnd):
     wait_for("조합 결과", "final_ok", timeout=30)
     time.sleep(1.5)             # 카드 공개 연출이 끝나야 이름을 제대로 읽음 (속도 조절 안 함)
     _final_img = capture()
+
+
+MATERIAL_SLOTS = [(x, y) for y in (1095, 1350) for x in (92, 271, 450, 629, 808)]
+
+
+def slot_selected(img, c):
+    """조합 목록의 카드에 노란 체크 표시가 있으면 선택된 것"""
+    x, y = c
+    hsv = cv2.cvtColor(img[y - 60:y + 60, x - 60:x + 60], cv2.COLOR_BGR2HSV)
+    return ((hsv[..., 0] >= 20) & (hsv[..., 0] <= 32) & (hsv[..., 1] > 150) & (hsv[..., 2] > 200)).mean() > 0.05
+
+
+def slot_has_card(img, c):
+    x, y = c
+    return img[y - 60:y + 40, x - 60:x + 60].std() > 20      # 빈 자리는 어두운 단색
+
+
+def select_materials(rnd):
+    """나성범 + 나성범이 아닌 맨 앞 카드 2장 선택. 이미 선택된 건 다시 안 누름(누르면 풀림). 3장 되면 True."""
+    for attempt in range(3):
+        img = settle()
+        pos = find(img, "nasungbum")
+        if not pos:
+            save(img, RUN_DIR, f"stuck_{rnd:04d}.png")
+            raise StepError("조합 목록에서 나성범 카드를 못 찾았어요.")
+        nsb = min(MATERIAL_SLOTS, key=lambda c: abs(c[0] - pos[0]) + abs(c[1] - pos[1]))
+        if not slot_selected(img, nsb):
+            tap(*pos)
+            time.sleep(0.6)                     # 연속 탭이 씹히지 않게 (속도 조절 안 함)
+        others = [c for c in MATERIAL_SLOTS if c != nsb]
+        need = 2 - sum(slot_selected(img, c) for c in others)
+        for c in others:
+            if need <= 0:
+                break
+            if not slot_selected(img, c) and slot_has_card(img, c):
+                tap(*c)
+                need -= 1
+                time.sleep(0.6)
+        time.sleep(0.5)
+        if not find(capture(), "slot3_empty"):
+            return True
+        dbg(f"  조합 재료가 3장이 안 돼요. 다시 골라 볼게요 ({attempt + 1}/3)")
+    return False
 
 
 def phase_judged(rnd):
