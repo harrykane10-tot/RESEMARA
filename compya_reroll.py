@@ -65,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "nasungbum_top": 0.9, "pref_on": 0.95, "pref_o
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "1.8.0"
+VERSION = "2.0.0"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 
@@ -73,7 +73,8 @@ STOP = threading.Event()   # GUI의 '중지' 버튼용
 # 깔끔한 판이 이어지면 대기 시간을 조금씩 줄이고, 다시 누르기/엉뚱한 선수 선택/멈춤이 생기면 바로 늘린다.
 AUTO_TUNE = True
 TUNING_FILE = "tuning.json"
-SPEED = 1.0              # 고정 대기 시간 배율 (작을수록 빠름)
+SPEED = 0.5              # 고정 대기 시간 배율 (작을수록 빠름). 0.5 = 화면에 보이는 'x1.0' (v1 기준 2배)
+SPEED_BASE = 0.5         # 화면 표시 속도 = SPEED_BASE / SPEED
 CAMERA_WAIT = 1.3        # 주력 선수 화면에서 카메라가 멈추길 기다리는 시간
 SPEED_MIN, SPEED_MAX = 0.2, 1.6      # 최대 x5.0 빠르게 ~ x0.6 느리게
 CAMERA_MIN, CAMERA_MAX = 0.6, 2.5
@@ -108,6 +109,8 @@ def load_tuning():
         SPEED = min(SPEED_MAX, max(SPEED_MIN, float(d.get("speed", SPEED))))
         CAMERA_WAIT = min(CAMERA_MAX, max(CAMERA_MIN, float(d.get("camera_wait", CAMERA_WAIT))))
         _clean_streak = int(d.get("clean_streak", 0))
+        if not d.get("v2"):              # v2 첫 실행: 예전 기록보다 느리면 새 기본(옛 x2)으로
+            SPEED = min(SPEED, SPEED_BASE)
     except Exception:
         pass
 
@@ -116,13 +119,17 @@ def save_tuning():
     try:
         with open(TUNING_FILE, "w", encoding="utf-8") as fp:
             json.dump({"speed": round(SPEED, 3), "camera_wait": round(CAMERA_WAIT, 2),
-                       "clean_streak": _clean_streak}, fp, indent=2)
+                       "clean_streak": _clean_streak, "v2": True}, fp, indent=2)
     except Exception:
         pass
 
 
+def shown_speed(sp=None):
+    return SPEED_BASE / (SPEED if sp is None else sp)
+
+
 def tuning_text():
-    return f"대기 배율 x{SPEED:.2f}, 카메라 대기 {CAMERA_WAIT:.1f}초"
+    return f"속도 x{shown_speed():.2f}, 카메라 대기 {CAMERA_WAIT:.1f}초"
 
 
 def tune_after_round():
@@ -473,15 +480,35 @@ def class_score(lines, cls):
     return jamo_score(lines, cls)
 
 
-def parse_target(line):
-    """'안경 에이스 박용택' -> ('안경 에이스', '박용택'), '김도영' -> ('', '김도영')"""
-    parts = line.split()
+def parse_target(t):
+    """노리는 카드 하나 → (등급, 클래스, 이름)
+       새 형식: {"grade": "임팩트"/"시그니처", "season": "가을사나이"/"", "name": "김도영"}
+       예전 형식(글자): '가을사나이 김도영', '김도영'"""
+    if isinstance(t, dict):
+        name = str(t.get("name", "")).strip()
+        if not name:
+            return None
+        grade = t.get("grade", "") if t.get("grade") in ("임팩트", "시그니처") else ""
+        season = "" if grade == "시그니처" else str(t.get("season", "")).strip()
+        return grade, season, name
+    parts = str(t).split()
     if not parts:
         return None
     cls = " ".join(parts[:-1])
-    if cls in GRADE_WORDS:
+    grade = ""
+    if cls in ("시그", "시그니처"):
+        grade, cls = "시그니처", ""
+    elif cls in GRADE_WORDS:
         cls = ""
-    return cls, parts[-1]
+    return grade, cls, parts[-1]
+
+
+def target_text(t):
+    p = parse_target(t)
+    if not p:
+        return ""
+    grade, cls, name = p
+    return " ".join(x for x in (grade, cls, name) if x)
 
 
 def jamo_score(lines, target):
@@ -509,7 +536,8 @@ def card_grade(img):
     return "임팩트" if lime > 0.08 else "시그니처"
 
 
-KNOWN_CLASSES = ["베테랑", "안경 에이스", "FA선수", "여름사나이", "가을사나이", "라이징스타", "원투펀치", "프랜차이즈"]
+IMPACT_SEASONS = ["가을사나이", "여름사나이", "얼리스타터", "슬로우스타터", "비FA계약"]
+KNOWN_CLASSES = IMPACT_SEASONS + ["베테랑", "안경 에이스", "FA선수", "라이징스타", "원투펀치", "프랜차이즈"]
 
 
 def snap(lines, choices, min_sim):
@@ -533,31 +561,38 @@ def judge(img):
     dbg("  결과 카드 이름:", " | ".join(name_lines) or "(못 읽음)")
     dbg("  클래스 글자:", " | ".join(class_lines) or "(못 읽음)")
 
-    targets = [(t, line) for line in TARGETS for t in [parse_target(line)] if t]
-    named = [(c, n, line) for (c, n), line in targets if any(name_match(l, n) for l in name_lines)]
+    targets = [(p, t) for t in TARGETS for p in [parse_target(t)] if p]
+    named = [(g, c, n, t) for (g, c, n), t in targets if any(name_match(l, n) for l in name_lines)]
 
     # 로그에 보일 '클래스 이름'
     global _last_card
     grade = card_grade(img)
-    target_classes = [c for (c, _), _ in targets if c]
+    target_classes = [c for (_, c, _), _ in targets if c]
     cls_txt = snap(class_lines, KNOWN_CLASSES + target_classes, CLASS_SIM)
     if not cls_txt:
         cls_txt = "시그니처" if grade == "시그니처" else (next((l.strip() for l in class_lines if l.strip()), "") or "?")
-    name_txt = named[0][1] if named else next((l.strip() for l in name_lines if l.strip()), "(이름 못 읽음)")
+    name_txt = named[0][2] if named else next((l.strip() for l in name_lines if l.strip()), "(이름 못 읽음)")
     _last_card = f"{cls_txt} {name_txt}"
 
+    # 등급(임팩트/시그니처)이 정해진 목표는 카드 등급도 맞아야 함
+    named = [(g, c, n, t) for g, c, n, t in named if not g or g == grade]
     if not named:
         return []
-    # 클래스까지 적힌 목표면, 한 번 읽은 걸로 부족할 때 흰 글씨 방식으로 한 번 더
-    if any(c for c, _, _ in named):
-        if any(c and class_score(class_lines, c) < CLASS_SIM for c, _, _ in named):
-            class_lines = class_lines + ocr_lines(img, CLASS_BOX, scale=4, white_text=True)
+    # 클래스까지 정해진 목표면, 한 번 읽은 걸로 부족할 때 흰 글씨 방식으로 한 번 더
+    if any(c and class_score(class_lines, c) < CLASS_SIM for _, c, _, _ in named):
+        class_lines = class_lines + ocr_lines(img, CLASS_BOX, scale=4, white_text=True)
     hits = []
-    for cls, name, line in named:
+    for _, cls, name, t in named:
+        line = target_text(t)
         if cls:
             sc = class_score(class_lines, cls)
             dbg(f"  {name}: 클래스 '{cls}' 유사도 {sc:.2f}")
             if sc < CLASS_SIM:
+                continue
+            # 비슷한 이름 시즌(가을사나이/여름사나이 등)끼리 헷갈리지 않게: 가장 가까운 클래스가 이것이어야 함
+            best = snap(class_lines, list(dict.fromkeys(KNOWN_CLASSES + [cls])), CLASS_SIM)
+            if best and best != cls:
+                dbg(f"  {name}: 클래스가 '{best}' 쪽에 더 가까워서 제외")
                 continue
         hits.append(line)
     return hits
@@ -666,11 +701,16 @@ def wait_any(names, timeout):
     return None
 
 
-def go_home():
-    """어느 메뉴에 있든 홈 화면으로 (아래 가운데 '뒤로가기'/'홈' 자리를 눌러서)"""
+def go_home(soft=False):
+    """어느 메뉴에 있든 홈 화면으로 (아래 가운데 '뒤로가기'/'홈' 자리를 눌러서).
+    soft=True: 팀 선택/튜토리얼/조합 결과/초기화 화면이면 건드리지 않고 그대로 둠 (거기서 이어 하는 게 맞아서)"""
+    keep = TEAM_SCREENS + RESET_SCREENS + ["tut_skip", "skip_confirm", "final_ok", "reveal_touch",
+                                           "pick_card", "pick_confirm"]
     for _ in range(8):
         img = settle()
         if find(img, "home"):
+            return img
+        if soft and on(img, keep):
             return img
         if find(img, "reward_popup"):
             tap(450, 1003)              # 아이템 획득 창 → 확인
@@ -905,7 +945,9 @@ def select_materials(rnd):
 def phase_judged(rnd):
     img = _final_img if _final_img is not None else capture()
     if not find(img, "final_ok"):
-        raise FatalStepError("조합 결과 화면이 아니라서 판정을 못 했어요. 보관함에서 결과 카드를 직접 확인해 주세요 (초기화 안 했어요).")
+        print(f"[{datetime.datetime.now():%H:%M}] ⚠ 조합 결과 화면을 못 봐서 판정 못 했어요. 이 판은 넘어가요.")
+        save(img, RUN_DIR, f"noresult_{rnd:04d}.png")
+        return False
     hits = judge(img)
     if hits:
         save_progress(rnd, "success")
@@ -1087,8 +1129,11 @@ def launch_game():
 
 def relaunch_game():
     """게임이 튕겼을 때 다시 켜고 로딩이 끝날 때까지 기다리기"""
+    global _combined
     if _combined:
-        raise FatalStepError("조합까지 끝난 뒤에 게임이 꺼졌어요. 결과 카드가 보관함에 있을 수 있으니 직접 확인해 주세요 (초기화 안 했어요).")
+        # 조합 결과를 보기 전에 튕김 (아주 드묾). 밤새 돌리려고 멈추지 않고, 사진만 남기고 계속.
+        print(f"[{datetime.datetime.now():%H:%M}] ⚠ 조합 직후에 튕겨서 결과 카드를 못 봤어요. 이 판은 넘어가요.")
+        _combined = False
     for attempt in range(3):
         dbg(f"  게임이 꺼졌어요. 다시 켤게요 ({attempt + 1}번째)")
         try:
@@ -1129,7 +1174,7 @@ def run():
     load_tuning()
     dbg(f"버전 {VERSION} / 자동 속도 조절 {'켜짐' if AUTO_TUNE else '꺼짐'} ({tuning_text()})")
     STOP.clear()
-    print(f"리세 시작 (v{VERSION}) / 노리는 카드: {', '.join(TARGETS)}")
+    print(f"리세 시작 (v{VERSION}) / 노리는 카드: {', '.join(target_text(t) for t in TARGETS)}")
     start = time.time()
     done_rounds = 0
     fix_count = 0
@@ -1177,7 +1222,7 @@ def run():
                 slow = sorted(_timing.items(), key=lambda kv: -kv[1])[:3]
                 dbg(f"  오래 걸린 단계: " + ", ".join(f"{k} {v:.1f}초" for k, v in slow))
                 mark = "★ " if ok else ""
-                print(f"[{datetime.datetime.now():%H:%M}] {mark}{rnd}회차 | {_last_card or '-'} | {fmt_time(took)} | x{1 / SPEED:.1f}")
+                print(f"[{datetime.datetime.now():%H:%M}] {mark}{rnd}회차 | {_last_card or '-'} | {fmt_time(took)} | x{shown_speed():.1f}")
                 if ok:
                     alert()
                     print(f"\n성공! 노리던 카드가 나왔어요. {rnd}회차, 이번 실행 {fmt_time(time.time() - start)}")
@@ -1201,24 +1246,54 @@ def run():
                 fix_count = 0                   # 한 판 끝까지 갔으면 혼자 수습한 횟수 초기화
             except FatalStepError:
                 raise
-            except StepError as e:
-                # 사람이 '리세 시작'을 다시 눌러 주는 것처럼: 잠깐 쉬고, 화면과 기록을 보고 이어서
+            except KeyboardInterrupt:
+                raise
+            except Exception as e:
+                # 밤새 돌리기: 절대 그냥 멈추지 않음. 쉬고 → 홈으로 → 기록 보고 그 단계부터 다시.
+                # 계속 막히면 게임 재시작 → LD 재시작 → 잠깐 쉬기 순서로 점점 세게 수습.
                 fix_count += 1
-                if fix_count > 4:
-                    raise StepError(f"{e} (혼자 4번 다시 시도해도 안 됐어요)")
+                reason = str(e) if isinstance(e, StepError) else f"예상 못 한 오류 {e!r}"
                 if AUTO_TUNE:                   # 막혔으면 살짝만 느리게 (10%)
                     _clean_streak = 0
                     SPEED = min(SPEED_MAX, SPEED * 1.1)
                     save_tuning()
-                print(f"[{datetime.datetime.now():%H:%M}] 막혀서 스스로 다시 시도해요 ({fix_count}/4): {e}")
-                time.sleep(3)
+                level = ("홈으로 돌아가서" if fix_count <= 2 else
+                         "게임을 다시 켜서" if fix_count <= 4 else "LD플레이어를 다시 켜서")
+                print(f"[{datetime.datetime.now():%H:%M}] 🔧 막혀서 {level} 다시 시도해요 ({fix_count}번째): {reason}")
                 try:
-                    if fix_count >= 3:                  # 그래도 안 되면 게임을 껐다 켜고 이어서
-                        restart_game()
-                except GameCrashed:
-                    relaunch_game()
-                except StepError:
+                    save(capture(), RUN_DIR, datetime.datetime.now().strftime("stuck_%H%M%S.png"))
+                except Exception:
                     pass
+                if fix_count % 6 == 0:
+                    print(f"[{datetime.datetime.now():%H:%M}] 계속 막혀서 1분 쉬었다가 할게요.")
+                    for _ in range(60):
+                        check_stop()
+                        time.sleep(1)
+                else:
+                    time.sleep(3)
+                for attempt in range(3):            # 수습 자체가 또 막히면 한 단계 더 세게
+                    try:
+                        if fix_count <= 2:
+                            try:
+                                go_home(soft=True)
+                            except StepError:
+                                restart_game()
+                        elif fix_count <= 4:
+                            restart_game()
+                        else:
+                            restart_ld()
+                        break
+                    except KeyboardInterrupt:
+                        raise
+                    except GameCrashed:
+                        try:
+                            relaunch_game()
+                            break
+                        except Exception:
+                            pass
+                    except Exception as e2:
+                        dbg(f"  수습 중 또 막힘: {e2!r}")
+                        fix_count += 1
                 resume = True
     except StepError as e:
         tune_on_trouble("단계가 막혀서 멈췄어요")
