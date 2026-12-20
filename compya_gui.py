@@ -633,6 +633,7 @@ class App:
         """매크로가 완전히 굳어서 스스로 못 빠져나올 때: 주인님이 '중지 → 리세 시작' 하던 걸 대신"""
         print(f"[{time.strftime('%H:%M')}] 🔧 너무 오래 그대로라서 '중지 → 리세 시작'을 대신 눌렀어요.")
         core._gen += 1                 # 굳어 있던 작업은 풀리는 대로 조용히 끝남
+        core._fix_carry = getattr(self, "fixes_seen", 0) + 1
         core.kill_shell()
         core.mark_progress()
         self.busy = self.running = False
@@ -736,6 +737,11 @@ class App:
         if chunks:
             self.log.configure(state="normal")
             for line in "".join(chunks).splitlines(keepends=True):
+                m = re.search(r"\((\d+)/\d+\)", line) if "🔧" in line else None
+                if m:
+                    self.fixes_seen = int(m.group(1))
+                if ROUND_RE.search(line):
+                    self.fixes_seen = 0
                 tag = self.read_line(line) or ("fix" if "🔧" in line or "⚠" in line else None)
                 self.log.insert("end", line, tag or ())
             if int(self.log.index("end-1c").split(".")[0]) > 3000:   # 밤새 돌아도 창이 무거워지지 않게

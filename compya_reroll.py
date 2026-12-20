@@ -65,11 +65,13 @@ THRESHOLDS = {"impact_995": 0.97, "nasungbum_top": 0.9, "pref_on": 0.95, "pref_o
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 # 멈춤 감시: 화면이 넘어가는 진행이 STALL_LIMIT 초 동안 하나도 없으면 막힌 걸로 보고 수습
 STALL_LIMIT = 300
+MAX_FIXES = 5                  # 한 판에서 혼자 수습해 보는 횟수. 넘으면 멈추고 오류 소리
+_fix_carry = 0
 _last_progress = time.time()
 _watch = False
 _gen = 0                       # 창에서 '강제로 다시 시작'하면 올라감 → 예전 작업은 알아서 끝남
@@ -1034,7 +1036,7 @@ def phase_combine(rnd):
             nap(0.6)
             if not select_materials(rnd):
                 save(capture(), RUN_DIR, f"stuck_{rnd:04d}.png")
-                raise StepError("조합 재료를 3장 못 골랐어요 (보관함 카드가 부족해요).")
+                raise StepError("조합 재료를 3장 못 골랐어요.")
         step("보호 아이템", (735, 737), "protect_popup", src="combine_screen")
         step("임팩트 보호권", [(450, 540), (450, 1215)], "impact_995",
              src="protect_popup", gone="protect_popup")
@@ -1058,10 +1060,11 @@ MATERIAL_SLOTS = [(x, y) for y in (1095, 1350) for x in (92, 271, 450, 629, 808)
 
 
 def slot_selected(img, c):
-    """조합 목록의 카드에 노란 체크 표시가 있으면 선택된 것"""
+    """선택된 카드는 테두리가 노랗게 됨. 카드 그림 안의 노란색(두산 모자 등)에 속지 않게 왼쪽·오른쪽 테두리만 봄"""
     x, y = c
-    hsv = cv2.cvtColor(img[y - 60:y + 60, x - 60:x + 60], cv2.COLOR_BGR2HSV)
-    return ((hsv[..., 0] >= 20) & (hsv[..., 0] <= 32) & (hsv[..., 1] > 150) & (hsv[..., 2] > 200)).mean() > 0.05
+    hsv = cv2.cvtColor(img[y - 100:y + 100, x - 84:x + 85], cv2.COLOR_BGR2HSV)
+    yel = (hsv[..., 0] >= 20) & (hsv[..., 0] <= 32) & (hsv[..., 1] > 150) & (hsv[..., 2] > 200)
+    return min(yel[:, :10].mean(), yel[:, -10:].mean()) > 0.12
 
 
 def slot_has_card(img, c):
@@ -1071,6 +1074,7 @@ def slot_has_card(img, c):
 
 def select_materials(rnd):
     """나성범 + 나성범이 아닌 맨 앞 카드 2장 선택. 이미 선택된 건 다시 안 누름(누르면 풀림). 3장 되면 True."""
+    bad = set()
     for attempt in range(3):
         img = settle()
         # 카드 윗부분(숫자/별/로고)으로 찾기: 선택돼서 노란 체크가 덮여 있어도 찾을 수 있음
@@ -1084,14 +1088,21 @@ def select_materials(rnd):
             tap(*pos)
             time.sleep(0.6)                     # 연속 탭이 씹히지 않게 (속도 조절 안 함)
         others = [c for c in MATERIAL_SLOTS if c != nsb]
+        img = capture()
         need = 2 - sum(slot_selected(img, c) for c in others)
-        for c in others:
+        for c in others:                        # 한 장씩 눌러 보고 진짜 선택됐는지 확인, 안 되면 다음 카드
             if need <= 0:
                 break
-            if not slot_selected(img, c) and slot_has_card(img, c):
-                tap(*c)
+            if c in bad or slot_selected(img, c) or not slot_has_card(img, c):
+                continue
+            tap(*c)
+            time.sleep(0.7)
+            img = settle()
+            if slot_selected(img, c):
                 need -= 1
-                time.sleep(0.6)
+            else:
+                dbg(f"  {c} 카드는 눌러도 선택이 안 돼요. 다음 카드로 할게요.")
+                bad.add(c)
         time.sleep(0.5)
         if not find(capture(), "slot3_empty"):
             return True
@@ -1345,7 +1356,8 @@ def run():
     print(f"리세 시작 (v{VERSION}) / 노리는 카드: {', '.join(target_text(t) for t in TARGETS)}")
     start = time.time()
     done_rounds = 0
-    fix_count = 0
+    global _fix_carry
+    fix_count, _fix_carry = _fix_carry, 0      # 창이 대신 다시 시작한 경우엔 횟수 이어서
     resume = True
     rnd = 0
     cur_rnd, cur_start = None, time.time()   # 회차 시간은 중간에 수습/튕김이 있어도 그 회차 처음부터 잼
@@ -1415,7 +1427,8 @@ def run():
                 except GameCrashed:
                     relaunch_game()
                 rnd += 1
-                fix_count = 0                   # 한 판 끝까지 갔으면 혼자 수습한 횟수 초기화
+                if _last_card:                  # 카드까지 제대로 뽑은 판이면 수습 횟수 초기화 (버린 판은 이어서 셈)
+                    fix_count = 0
             except FatalStepError:
                 raise
             except KeyboardInterrupt:
@@ -1424,6 +1437,8 @@ def run():
                 # 밤새 돌리기: 절대 그냥 멈추지 않음. 쉬고 → 홈으로 → 기록 보고 그 단계부터 다시.
                 # 계속 막히면 게임 재시작 → LD 재시작 → 잠깐 쉬기 순서로 점점 세게 수습.
                 fix_count += 1
+                if fix_count > MAX_FIXES:
+                    raise StepError(f"혼자서 {MAX_FIXES}번 수습해 봤는데 안 돼요. 마지막 문제: {e}")
                 reason = str(e) if isinstance(e, StepError) else f"예상 못 한 오류 {e!r}"
                 if AUTO_TUNE:                   # 막혔으면 살짝만 느리게 (10%)
                     _clean_streak = 0
@@ -1431,27 +1446,25 @@ def run():
                     save_tuning()
                 level = ("홈으로 돌아가서" if fix_count <= 2 else
                          "게임을 다시 켜서" if fix_count <= 4 else "LD플레이어를 다시 켜서")
-                print(f"[{datetime.datetime.now():%H:%M}] 🔧 막혀서 {level} 다시 시도해요 ({fix_count}번째): {reason}")
+                print(f"[{datetime.datetime.now():%H:%M}] 🔧 막혀서 {level} 다시 시도해요 ({fix_count}/{MAX_FIXES}): {reason}")
                 try:
                     save(capture(), RUN_DIR, datetime.datetime.now().strftime("stuck_%H%M%S.png"))
                 except Exception:
                     pass
-                if fix_count % 6 == 0:
-                    print(f"[{datetime.datetime.now():%H:%M}] 계속 막혀서 1분 쉬었다가 할게요.")
-                    mark_progress(70)
-                    for _ in range(60):
-                        check_stop()
-                        time.sleep(1)
-                else:
-                    time.sleep(3)
-                for attempt in range(3):            # 수습 자체가 또 막히면 한 단계 더 세게
+                if fix_count == 3:
+                    # 같은 판에서 4번이나 막힘 → 이 계정은 버리고 초기화해서 새 판으로 (목표 카드 안 나온 계정이라 안전)
+                    print(f"[{datetime.datetime.now():%H:%M}] 이 판은 계속 같은 데서 막혀서, 계정을 초기화하고 새로 시작할게요.")
+                    save_progress(rnd, "judged", doing="reset")
+                time.sleep(3)
+                lvl = fix_count
+                for attempt in range(3):            # 수습 자체가 또 막히면 한 단계 더 세게 (횟수는 안 셈)
                     try:
-                        if fix_count <= 2:
+                        if lvl <= 2:
                             try:
                                 go_home(soft=True)
                             except StepError:
                                 restart_game()
-                        elif fix_count <= 4:
+                        elif lvl <= 4:
                             restart_game()
                         else:
                             restart_ld()
@@ -1466,7 +1479,7 @@ def run():
                             pass
                     except Exception as e2:
                         dbg(f"  수습 중 또 막힘: {e2!r}")
-                        fix_count += 1
+                        lvl += 2
                 resume = True
     except StepError as e:
         tune_on_trouble("단계가 막혀서 멈췄어요")
