@@ -32,6 +32,7 @@ import os
 import subprocess
 import sys
 import threading
+import tempfile
 import time
 import warnings
 
@@ -65,7 +66,7 @@ THRESHOLDS = {"impact_995": 0.97, "nasungbum_top": 0.9, "pref_on": 0.95, "pref_o
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "2.2.3"
+VERSION = "2.2.4"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 # 멈춤 감시: 화면이 넘어가는 진행이 STALL_LIMIT 초 동안 하나도 없으면 막힌 걸로 보고 수습
@@ -223,11 +224,11 @@ def adb(*args, binary=False, timeout=30, device=True):
 _raw_ok = True
 
 
-_raw_mode = None      # None: 아직 확인 안 함, "rgba"/"bgra": 빠른 방식, "png": 느리지만 확실한 방식
+_raw_mode = None      # 처음에 정함: "rgba"/"bgra"(빠름) / "png"(exec-out) / "shellpng" / "pull"(가장 느리지만 확실)
 
 
-def _raw_grab():
-    data = adb("exec-out", "screencap", binary=True)
+def _raw_grab(timeout=30):
+    data = adb("exec-out", "screencap", binary=True, timeout=timeout)
     if len(data) > 16:
         w, h = int.from_bytes(data[0:4], "little"), int.from_bytes(data[4:8], "little")
         head = len(data) - w * h * 4
@@ -236,32 +237,73 @@ def _raw_grab():
     return None
 
 
-def _png_grab():
-    data = adb("exec-out", "screencap", "-p", binary=True)
-    return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+def _decode_png(data):
+    if not data:
+        return None
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if img is None and b"\r\n" in data:            # 옛날 adb shell 은 줄바꿈을 바꿔 버림
+        img = cv2.imdecode(np.frombuffer(data.replace(b"\r\n", b"\n"), np.uint8), cv2.IMREAD_COLOR)
+    return img
+
+
+def _png_grab(mode="png", timeout=30):
+    if mode == "png":
+        return _decode_png(adb("exec-out", "screencap", "-p", binary=True, timeout=timeout))
+    if mode == "shellpng":
+        return _decode_png(adb("shell", "screencap", "-p", binary=True, timeout=timeout))
+    # pull: 기기 안에 파일로 저장한 뒤 가져오기
+    adb("shell", "screencap", "-p", "/sdcard/compya_cap.png", timeout=timeout)
+    tmp = os.path.join(tempfile.gettempdir(), "compya_cap.png")
+    adb("pull", "/sdcard/compya_cap.png", tmp, timeout=timeout)
+    return imread_unicode(tmp)
+
+
+def _try(fn, *a):
+    try:
+        return fn(*a)
+    except Exception as e:
+        dbg(f"  캡처 방식 시험 실패: {e!r}")
+        return None
 
 
 def _pick_capture_mode():
-    """처음 한 번: 빠른 방식 화면을 PNG 화면과 비교해서 색 순서를 맞춤 (컴퓨터/LD 버전마다 다를 수 있음)"""
+    """처음 한 번: 되는 캡처 방식을 찾고 색 순서도 맞춤 (컴퓨터/LD 버전마다 다름)"""
     global _raw_mode
-    png = _png_grab()
-    raw = _raw_grab()
-    _raw_mode = "png"
-    if png is None or raw is None or raw.shape[:2] != png.shape[:2]:
-        print("화면 캡처: 기본 방식 사용 (조금 느릴 수 있어요)")
-        return
-    best = None
-    for mode, code in (("rgba", cv2.COLOR_RGBA2BGR), ("bgra", cv2.COLOR_BGRA2BGR)):
-        diff = float(np.abs(cv2.cvtColor(raw, code).astype(np.int16) - png.astype(np.int16)).mean())
-        if best is None or diff < best[1]:
-            best = (mode, diff)
-    if best[1] < 8:
-        _raw_mode = best[0]
-    dbg(f"화면 캡처 방식: {_raw_mode} (차이 {best[1]:.1f})")
+    ref, ref_mode = None, None
+    for attempt in range(2):
+        for mode in ("png", "shellpng", "pull"):
+            ref = _try(_png_grab, mode, 10)
+            if ref is not None:
+                ref_mode = mode
+                break
+        if ref is not None:
+            break
+        print("화면을 못 가져와서 ADB 연결을 다시 할게요...")
+        try:
+            adb("kill-server", device=False, timeout=15)
+            adb("start-server", device=False, timeout=30)
+            if DEVICE.startswith("127.0.0.1:"):
+                adb("connect", DEVICE, device=False, timeout=10)
+            time.sleep(2)
+        except Exception:
+            pass
+    if ref is None:
+        raise StepError("LD플레이어 화면을 가져올 수 없어요. 기타 설정에서 '연결 확인'을 눌러 기기가 맞는지 봐 주세요.")
+    _raw_mode = ref_mode
+    raw = _try(_raw_grab, 10)
+    if raw is not None and raw.shape[:2] == ref.shape[:2]:
+        best = None
+        for mode, code in (("rgba", cv2.COLOR_RGBA2BGR), ("bgra", cv2.COLOR_BGRA2BGR)):
+            diff = float(np.abs(cv2.cvtColor(raw, code).astype(np.int16) - ref.astype(np.int16)).mean())
+            if best is None or diff < best[1]:
+                best = (mode, diff)
+        if best[1] < 8:
+            _raw_mode = best[0]
+    print(f"화면 캡처 방식: {_raw_mode}")
 
 
 def screencap():
-    """화면 캡처. PNG 압축을 안 하는 raw 방식이 훨씬 빨라서 먼저 써 보고, 안 되면 PNG로."""
+    """화면 캡처. 처음에 고른 방식으로."""
     global _raw_ok
     try:
         if _raw_mode is None:
@@ -271,7 +313,9 @@ def screencap():
             if raw is not None:
                 return cv2.cvtColor(raw, cv2.COLOR_RGBA2BGR if _raw_mode == "rgba" else cv2.COLOR_BGRA2BGR)
             _raw_ok = False
-        return _png_grab()
+        return _png_grab(_raw_mode if _raw_mode in ("png", "shellpng", "pull") else "png")
+    except StepError:
+        raise
     except Exception as e:
         dbg("캡처 실패:", e)
         return None
