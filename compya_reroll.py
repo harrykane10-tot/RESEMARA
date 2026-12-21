@@ -65,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "nasungbum_top": 0.9, "pref_on": 0.95, "pref_o
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "2.2.0"
+VERSION = "2.2.1"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 # 멈춤 감시: 화면이 넘어가는 진행이 STALL_LIMIT 초 동안 하나도 없으면 막힌 걸로 보고 수습
@@ -680,10 +680,32 @@ def jamo_score(lines, target):
     return best
 
 
+def _parts(ch):
+    c = ord(ch) - 0xAC00
+    return (c // 588, (c % 588) // 28, c % 28) if 0 <= c < 11172 else None
+
+
 def name_match(text, target):
-    if target in text.replace(" ", ""):
+    """글자(음절) 단위로 비교. 성 포함 모든 글자가 같아야 하고,
+    OCR이 잘못 읽는 걸 감안해 딱 한 글자만, 그것도 자음/모음/받침 중 하나만 달라도 인정 (유먼→유민 OK).
+    김영규 ≠ 김도영 (두 글자가 다름)."""
+    s, t = text.replace(" ", ""), target.replace(" ", "")
+    if not t:
+        return False
+    if t in s:
         return True
-    return jamo_score([text], target) >= NAME_SIM
+    n = len(t)
+    if n < 2:
+        return False
+    for i in range(len(s) - n + 1):
+        w = s[i:i + n]
+        diff = [k for k in range(n) if w[k] != t[k]]
+        if len(diff) != 1 or diff[0] == 0:          # 성(첫 글자)은 꼭 같아야 함
+            continue
+        a, b = _parts(w[diff[0]]), _parts(t[diff[0]])
+        if a and b and sum(x != y for x, y in zip(a, b)) == 1:
+            return True
+    return False
 
 
 def card_grade(img):
@@ -1183,12 +1205,35 @@ def reset_account():
     step("초기화 완료 확인", (450, 1003), None, src="reset_done", gone="reset_done")
 
 
+def recheck_success(img):
+    """지난번 '성공' 판정을 지금 규칙으로 다시 확인. 진짜 성공이거나 확인할 수 없으면 True (안전하게)."""
+    if find(img, "final_ok"):
+        return bool(judge(img))
+    import glob
+    shots = sorted(glob.glob(os.path.join("results", "*", "SUCCESS_*.png")), key=os.path.getmtime)
+    if not shots:
+        return True
+    old = imread_unicode(shots[-1])
+    if old is None:
+        return True
+    still = bool(judge(old))
+    if not still:
+        os.replace(shots[-1], shots[-1].replace("SUCCESS_", "wrong_success_"))
+    return still
+
+
 def resume_point():
     """지금 화면 + 진행 기록을 보고 몇 번째 단계부터 할지 정하기. (단계 번호, 회차)"""
     prog = load_progress()
     rnd = int(prog.get("round") or 1)
     done = prog.get("done", "")
     img = settle()
+    if done == "success" and not find(img, "team_select") and not recheck_success(img):
+        print(f"[{datetime.datetime.now():%H:%M}] 다시 보니 지난번 '성공'은 노리던 카드가 아니었어요. 이 계정은 초기화하고 계속할게요.")
+        if find(img, "final_ok"):
+            return PHASES.index("combine"), rnd
+        save_progress(rnd, "judged", doing="reset")
+        return len(PHASES), rnd
     if done == "success" and not find(img, "team_select"):
         raise FatalStepError("지난번에 노리던 카드가 나온 계정이라 건드리지 않았어요. "
                         "새로 돌리려면 게임에서 직접 초기화해서 팀 선택 화면을 띄운 뒤 시작해 주세요.")
