@@ -66,7 +66,7 @@ THRESHOLDS = {"impact_995": 0.97, "nasungbum_top": 0.9, "pref_on": 0.95, "pref_o
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "2.2.4"
+VERSION = "2.2.5"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 # 멈춤 감시: 화면이 넘어가는 진행이 STALL_LIMIT 초 동안 하나도 없으면 막힌 걸로 보고 수습
@@ -266,6 +266,32 @@ def _try(fn, *a):
         return None
 
 
+def diagnose_adb():
+    """화면을 못 가져올 때 원인 짚기 → 고칠 방법을 알려 줌"""
+    try:
+        out = adb("devices", device=False, timeout=15)
+    except Exception:
+        return "ADB 자체가 응답이 없어요. 컴퓨터를 재부팅한 뒤 LD플레이어만 켜고 다시 해 주세요."
+    rows = [l.split() for l in out.splitlines()[1:] if l.strip()]
+    print("  ADB 기기 목록:", ", ".join(" ".join(r) for r in rows) or "(없음)")
+    me = [r for r in rows if r[0] == DEVICE]
+    if not me:
+        names = ", ".join(r[0] for r in rows if len(r) > 1 and r[1] == "device")
+        return (f"'{DEVICE}' 기기가 없어요. " + (f"보이는 기기: {names}. 기타 설정 > 기기에서 이걸로 바꿔 주세요."
+                if names else "LD플레이어 설정 > 기타 설정 > ADB 디버깅을 '로컬 연결 열기'로 하고 LD를 다시 켜 주세요."))
+    if len(me[0]) > 1 and me[0][1] != "device":
+        return f"기기 상태가 '{me[0][1]}'예요. LD플레이어를 껐다 켜 주세요."
+    try:
+        ok = adb("shell", "echo", "ok", timeout=8).strip() == "ok"
+    except Exception:
+        ok = False
+    if not ok:
+        return ("LD플레이어가 ADB 명령에 대답을 안 해요. LD를 완전히 껐다 켜 주세요. 그래도 안 되면 "
+                "다른 adb 를 쓰는 프로그램(안드로이드 스튜디오, 다른 에뮬레이터, 폰 관리 프로그램)을 끄고 재부팅해 주세요.")
+    return ("연결은 되는데 화면 캡처만 멈춰요. LD플레이어 설정 > 고급 설정(또는 기타 설정)의 "
+            "'그래픽 렌더링 모드'를 다른 것(OpenGL ↔ DirectX/Vulkan)으로 바꾸고 LD를 다시 켜 주세요.")
+
+
 def _pick_capture_mode():
     """처음 한 번: 되는 캡처 방식을 찾고 색 순서도 맞춤 (컴퓨터/LD 버전마다 다름)"""
     global _raw_mode
@@ -288,7 +314,7 @@ def _pick_capture_mode():
         except Exception:
             pass
     if ref is None:
-        raise StepError("LD플레이어 화면을 가져올 수 없어요. 기타 설정에서 '연결 확인'을 눌러 기기가 맞는지 봐 주세요.")
+        raise StepError(diagnose_adb())
     _raw_mode = ref_mode
     raw = _try(_raw_grab, 10)
     if raw is not None and raw.shape[:2] == ref.shape[:2]:
