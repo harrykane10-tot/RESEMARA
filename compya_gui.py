@@ -622,6 +622,8 @@ class App:
                 fn()
             except SystemExit as e:
                 print(e)
+            except KeyboardInterrupt:
+                print("중지했어요.")
             except Exception as e:
                 print("오류:", repr(e))
             finally:

@@ -65,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "nasungbum_top": 0.9, "pref_on": 0.95, "pref_o
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "2.2.1"
+VERSION = "2.2.2"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 # 멈춤 감시: 화면이 넘어가는 진행이 STALL_LIMIT 초 동안 하나도 없으면 막힌 걸로 보고 수습
@@ -1378,6 +1378,11 @@ def run():
     img = capture()
     if (img.shape[1], img.shape[0]) != SCREEN:
         sys.exit(f"LD플레이어 해상도가 {img.shape[1]}x{img.shape[0]} 이에요. 900x1600 세로로 맞춰 주세요.")
+    try:
+        dens = adb("shell", "wm", "density", timeout=10).strip().split()[-1]
+        print(f"LD 화면: {img.shape[1]}x{img.shape[0]}, DPI {dens}")
+    except Exception:
+        pass
 
     global RUN_DIR, _combined, _last_card, _final_img, _clean_streak, _tickets_claimed, SPEED
     RUN_DIR = os.path.join("results", datetime.datetime.now().strftime("%Y%m%d_%H%M%S"))
