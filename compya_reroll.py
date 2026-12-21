@@ -65,7 +65,7 @@ THRESHOLDS = {"impact_995": 0.97, "nasungbum_top": 0.9, "pref_on": 0.95, "pref_o
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "2.2.2"
+VERSION = "2.2.3"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 # 멈춤 감시: 화면이 넘어가는 진행이 STALL_LIMIT 초 동안 하나도 없으면 막힌 걸로 보고 수습
@@ -223,21 +223,55 @@ def adb(*args, binary=False, timeout=30, device=True):
 _raw_ok = True
 
 
+_raw_mode = None      # None: 아직 확인 안 함, "rgba"/"bgra": 빠른 방식, "png": 느리지만 확실한 방식
+
+
+def _raw_grab():
+    data = adb("exec-out", "screencap", binary=True)
+    if len(data) > 16:
+        w, h = int.from_bytes(data[0:4], "little"), int.from_bytes(data[4:8], "little")
+        head = len(data) - w * h * 4
+        if 0 < w < 5000 and 0 < h < 5000 and head in (12, 16):
+            return np.frombuffer(data, np.uint8, offset=head).reshape(h, w, 4)
+    return None
+
+
+def _png_grab():
+    data = adb("exec-out", "screencap", "-p", binary=True)
+    return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+
+
+def _pick_capture_mode():
+    """처음 한 번: 빠른 방식 화면을 PNG 화면과 비교해서 색 순서를 맞춤 (컴퓨터/LD 버전마다 다를 수 있음)"""
+    global _raw_mode
+    png = _png_grab()
+    raw = _raw_grab()
+    _raw_mode = "png"
+    if png is None or raw is None or raw.shape[:2] != png.shape[:2]:
+        print("화면 캡처: 기본 방식 사용 (조금 느릴 수 있어요)")
+        return
+    best = None
+    for mode, code in (("rgba", cv2.COLOR_RGBA2BGR), ("bgra", cv2.COLOR_BGRA2BGR)):
+        diff = float(np.abs(cv2.cvtColor(raw, code).astype(np.int16) - png.astype(np.int16)).mean())
+        if best is None or diff < best[1]:
+            best = (mode, diff)
+    if best[1] < 8:
+        _raw_mode = best[0]
+    dbg(f"화면 캡처 방식: {_raw_mode} (차이 {best[1]:.1f})")
+
+
 def screencap():
     """화면 캡처. PNG 압축을 안 하는 raw 방식이 훨씬 빨라서 먼저 써 보고, 안 되면 PNG로."""
     global _raw_ok
     try:
-        if _raw_ok:
-            data = adb("exec-out", "screencap", binary=True)
-            if len(data) > 16:
-                w, h = int.from_bytes(data[0:4], "little"), int.from_bytes(data[4:8], "little")
-                head = len(data) - w * h * 4
-                if 0 < w < 5000 and 0 < h < 5000 and head in (12, 16):
-                    rgba = np.frombuffer(data, np.uint8, offset=head).reshape(h, w, 4)
-                    return cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
+        if _raw_mode is None:
+            _pick_capture_mode()
+        if _raw_ok and _raw_mode in ("rgba", "bgra"):
+            raw = _raw_grab()
+            if raw is not None:
+                return cv2.cvtColor(raw, cv2.COLOR_RGBA2BGR if _raw_mode == "rgba" else cv2.COLOR_BGRA2BGR)
             _raw_ok = False
-        data = adb("exec-out", "screencap", "-p", binary=True)
-        return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+        return _png_grab()
     except Exception as e:
         dbg("캡처 실패:", e)
         return None
