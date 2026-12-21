@@ -66,7 +66,7 @@ THRESHOLDS = {"impact_995": 0.97, "nasungbum_top": 0.9, "pref_on": 0.95, "pref_o
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "2.2.5"
+VERSION = "2.2.6"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 # 멈춤 감시: 화면이 넘어가는 진행이 STALL_LIMIT 초 동안 하나도 없으면 막힌 걸로 보고 수습
@@ -266,12 +266,39 @@ def _try(fn, *a):
         return None
 
 
+def reset_adb():
+    """멈춰 버린 adb.exe 를 전부 끄고 새로 켜기"""
+    print("  멈춘 ADB 프로그램을 정리하고 다시 켤게요...")
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/IM", "adb.exe"], capture_output=True, timeout=20,
+                       creationflags=_NO_WINDOW)
+    time.sleep(2)
+    try:
+        adb("start-server", device=False, timeout=30)
+        if DEVICE.startswith("127.0.0.1:"):
+            adb("connect", DEVICE, device=False, timeout=10)
+    except Exception:
+        pass
+    time.sleep(2)
+
+
+def adb_devices():
+    """adb devices. 멈춰 있으면 adb 를 정리하고 한 번 더."""
+    for attempt in range(2):
+        try:
+            return adb("devices", device=False, timeout=15)
+        except subprocess.TimeoutExpired:
+            if attempt == 0:
+                reset_adb()
+    raise StepError("ADB 프로그램이 계속 멈춰요. 백신(V3, 알약 등)이 adb.exe 를 막고 있는지 확인하고, 컴퓨터를 재부팅한 뒤 LD플레이어만 켜고 다시 해 주세요.")
+
+
 def diagnose_adb():
     """화면을 못 가져올 때 원인 짚기 → 고칠 방법을 알려 줌"""
     try:
-        out = adb("devices", device=False, timeout=15)
-    except Exception:
-        return "ADB 자체가 응답이 없어요. 컴퓨터를 재부팅한 뒤 LD플레이어만 켜고 다시 해 주세요."
+        out = adb_devices()
+    except StepError as e:
+        return str(e)
     rows = [l.split() for l in out.splitlines()[1:] if l.strip()]
     print("  ADB 기기 목록:", ", ".join(" ".join(r) for r in rows) or "(없음)")
     me = [r for r in rows if r[0] == DEVICE]
@@ -304,15 +331,9 @@ def _pick_capture_mode():
                 break
         if ref is not None:
             break
-        print("화면을 못 가져와서 ADB 연결을 다시 할게요...")
-        try:
-            adb("kill-server", device=False, timeout=15)
-            adb("start-server", device=False, timeout=30)
-            if DEVICE.startswith("127.0.0.1:"):
-                adb("connect", DEVICE, device=False, timeout=10)
-            time.sleep(2)
-        except Exception:
-            pass
+        if attempt == 0:
+            print("화면을 못 가져와서 ADB 연결을 다시 할게요...")
+            reset_adb()
     if ref is None:
         raise StepError(diagnose_adb())
     _raw_mode = ref_mode
@@ -1662,7 +1683,7 @@ def list_packages():
 
 
 def list_devices():
-    out = adb("devices", device=False)
+    out = adb_devices()
     return [l.split()[0] for l in out.splitlines()[1:] if l.strip().endswith("device")]
 
 
