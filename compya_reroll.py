@@ -66,7 +66,7 @@ THRESHOLDS = {"impact_995": 0.97, "nasungbum_top": 0.9, "pref_on": 0.95, "pref_o
               "nsb_label": 0.8, "nail_label": 0.8}
 # ================================================
 
-VERSION = "2.2.6"
+VERSION = "2.2.7"
 
 STOP = threading.Event()   # GUI의 '중지' 버튼용
 # 멈춤 감시: 화면이 넘어가는 진행이 STALL_LIMIT 초 동안 하나도 없으면 막힌 걸로 보고 수습
@@ -217,7 +217,8 @@ _combined = False          # 이번 판에서 조합까지 끝났는지 (그 뒤
 # ---------- ADB ----------
 def adb(*args, binary=False, timeout=30, device=True):
     cmd = [ADB, *(["-s", DEVICE] if device else []), *args]
-    r = subprocess.run(cmd, capture_output=True, timeout=timeout, creationflags=_NO_WINDOW)
+    r = subprocess.run(cmd, capture_output=True, timeout=timeout, creationflags=_NO_WINDOW,
+                       cwd=tempfile.gettempdir())   # adb 서버가 매크로 폴더를 붙잡아 폴더를 못 옮기는 일 방지
     return r.stdout if binary else r.stdout.decode(errors="ignore")
 
 
@@ -380,7 +381,7 @@ def tap(x, y):
             if _shell is None or _shell.poll() is not None:
                 _shell = subprocess.Popen([ADB, "-s", DEVICE, "shell"], stdin=subprocess.PIPE,
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                          creationflags=_NO_WINDOW)
+                                          creationflags=_NO_WINDOW, cwd=tempfile.gettempdir())
             _shell.stdin.write(cmd.encode())
             _shell.stdin.flush()
             return
@@ -507,7 +508,7 @@ def _sound_worker():
               "else { Start-Sleep -Seconds 60 }")
         try:
             proc = subprocess.Popen(["powershell", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", ps],
-                                    creationflags=0x08000000)
+                                    creationflags=0x08000000, cwd=tempfile.gettempdir())
             continue
         except Exception as e:
             dbg(f"  PowerShell 재생 실패: {e!r}")
@@ -1437,9 +1438,11 @@ def restart_ld():
         restart_game()
         return
     dbg("  튕김 방지: LD플레이어를 껐다 켤게요")
-    subprocess.run([ldc, "quit", "--index", str(idx)], capture_output=True, timeout=60, creationflags=_NO_WINDOW)
+    subprocess.run([ldc, "quit", "--index", str(idx)], capture_output=True, timeout=60, creationflags=_NO_WINDOW,
+                   cwd=tempfile.gettempdir())
     time.sleep(6)
-    subprocess.run([ldc, "launch", "--index", str(idx)], capture_output=True, timeout=60, creationflags=_NO_WINDOW)
+    subprocess.run([ldc, "launch", "--index", str(idx)], capture_output=True, timeout=60, creationflags=_NO_WINDOW,
+                   cwd=tempfile.gettempdir())
     _shell = None                               # 예전 adb 연결은 버리고 새로
     for _ in range(80):                         # 최대 4분 부팅 대기
         check_stop()
